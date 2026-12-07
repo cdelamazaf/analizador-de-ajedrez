@@ -5,7 +5,7 @@ Analiza tus partidas de **Chess.com** jugada por jugada con **Stockfish**, direc
 - Busca cualquier usuario de Chess.com y elige una de sus partidas recientes (perfil, ratings y partidas salen de la API pública de Chess.com).
 - También acepta el enlace de una partida (`chess.com/game/live/...`) o un PGN pegado.
 - **Barra de evaluación** que se mueve en cada jugada.
-- **Jugadas clasificadas**: Brillante, Gran jugada, Mejor, Excelente, Buena, Imprecisión, Error, Oportunidad perdida y Error grave.
+- **Jugadas clasificadas**: Brillante, Genial, Libro, Mejor, Excelente, Buena, Imprecisión, Error, Omisión y Error grave.
 - Botón **💡 Mejor jugada**: muestra con una flecha la mejor jugada en la posición actual, sea tuya o de tu rival, con la línea principal.
 - Botón **Ver la mejor** en cada jugada mala para ver qué había que jugar.
 - **Precisión** de cada jugador, resumen de jugadas y gráfico de evaluación clicable.
@@ -49,9 +49,12 @@ Se calcula la probabilidad de ganar antes y después de cada jugada (fórmula de
 | ≤ 20 % | Error |
 | > 20 % | Error grave |
 
-- **Gran jugada**: es la mejor y la segunda opción del motor pierde 15 % o más.
+- **Libro**: la partida sigue una línea de apertura conocida (base pública de Lichess, CC0; se regenera con `node scripts/build-openings.mjs`).
+- **Genial**: es la mejor y la segunda opción del motor pierde 10 % o más.
 - **Brillante**: buena jugada que deja una pieza a merced del rival (sacrificio) y la posición sigue siendo buena.
-- **Oportunidad perdida**: el rival se equivocó y tu jugada desaprovechó la ventaja sin llegar a perder.
+- **Omisión**: un error (10–20 %) cuando tenías una oportunidad clara (el rival acababa de fallar o ibas ganando), sin llegar a perder la partida.
+
+La **precisión** usa el método de Lichess: la mitad es un promedio ponderado por lo movida que estuvo la partida y la otra mitad una media armónica, que castiga mucho los errores graves.
 
 ## Créditos y licencia
 

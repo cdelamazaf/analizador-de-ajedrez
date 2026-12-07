@@ -10,6 +10,8 @@ import {
   formatEval,
   pvToSan,
   summarize,
+  loadBook,
+  bookFlags,
   terminalEval,
   uciToSan,
   whiteWinPct,
@@ -622,7 +624,7 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
       } else {
         const ex = explain(r, st.evals[k - 1], st.evals[k]);
         const c = CLASSES[r.cls];
-        const showAlt = !["best", "great", "brilliant"].includes(r.cls) && r.bestSan;
+        const showAlt = !["best", "great", "brilliant", "book"].includes(r.cls) && r.bestSan;
         html = `<div class="fb-main" style="--c:${c.color}">
           ${icon(r.cls, "lg")}
           <div class="fb-text"><div class="fb-title" style="color:${c.color}">${esc(ex.title)}</div>
@@ -824,6 +826,8 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
       /* cache corrupta */
     }
     const eng = getEngine();
+    const book = bookFlags(game.history, await loadBook());
+    if (my !== runId || token !== routeToken) return;
 
     for (let i = 0; i <= n; i++) {
       if (my !== runId || token !== routeToken) return;
@@ -851,16 +855,16 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
         }
       }
       if (i >= 1) {
-        st.results[i - 1] = classifyMove(game.history[i - 1], st.evals[i - 1], st.evals[i], st.results[i - 2] || null);
+        st.results[i - 1] = classifyMove(game.history[i - 1], st.evals[i - 1], st.evals[i], st.results[i - 2] || null, book[i - 1]);
         st.done = i;
       }
       // Re-render ligero durante el analisis
       if (i === n || i % 2 === 0 || i === st.ply || i === st.ply + 1) {
-        if (st.done === n) st.summary = summarize(st.results);
+        if (st.done === n) st.summary = summarize(st.results, st.evals);
         renderAll();
       }
     }
-    st.summary = summarize(st.results);
+    st.summary = summarize(st.results, st.evals);
     renderAll();
     try {
       localStorage.setItem(cacheKey, JSON.stringify(st.evals));

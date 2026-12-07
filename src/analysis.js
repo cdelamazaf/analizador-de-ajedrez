@@ -5,13 +5,19 @@ import { Chess } from "chess.js";
 // ---------------------------------------------------------------------------
 export const CLASSES = {
   brilliant: { label: "Brillante", phrase: "una jugada brillante", symbol: "!!", color: "#1baaa6" },
-  great: { label: "Gran jugada", phrase: "una gran jugada", symbol: "!", color: "#5b8baf" },
+  great: { label: "Genial", phrase: "una jugada genial", symbol: "!", color: "#5b8baf" },
+  book: {
+    label: "Libro",
+    phrase: "una jugada de libro",
+    symbol: `<svg viewBox="0 0 24 24" width="62%" height="62%" fill="currentColor"><path d="M3 5.5C5.6 4.3 8.6 4.4 11 6v13c-2.4-1.5-5.4-1.6-8-.5zM21 5.5c-2.6-1.2-5.6-1.1-8 .5v13c2.4-1.5 5.4-1.6 8-.5z"/></svg>`,
+    color: "#a88865",
+  },
   best: { label: "Mejor", phrase: "la mejor jugada", symbol: "★", color: "#81b64c" },
   excellent: { label: "Excelente", phrase: "una jugada excelente", symbol: "✓", color: "#96bc4b" },
   good: { label: "Buena", phrase: "una buena jugada", symbol: "✓", color: "#95b776" },
   inaccuracy: { label: "Imprecisión", phrase: "una imprecisión", symbol: "?!", color: "#f0c15c" },
   mistake: { label: "Error", phrase: "un error", symbol: "?", color: "#e6912c" },
-  miss: { label: "Oportunidad perdida", phrase: "una oportunidad perdida", symbol: "✕", color: "#ee6b55" },
+  miss: { label: "Omisión", phrase: "una omisión", symbol: "✕", color: "#ee6b55" },
   blunder: { label: "Error grave", phrase: "un error grave", symbol: "??", color: "#ca3431" },
 };
 
@@ -58,8 +64,43 @@ export function evalBarPct(ev) {
 
 /** Precision de una jugada a partir de la perdida de probabilidad de ganar (Lichess). */
 export function moveAccuracy(loss) {
-  const acc = 103.1668 * Math.exp(-0.04354 * loss) - 3.1669;
+  // +1 = "bono de incertidumbre" que usa Lichess
+  const acc = 103.1668100711649 * Math.exp(-0.04354415386753951 * loss) - 3.166924740191411 + 1;
   return Math.max(0, Math.min(100, acc));
+}
+
+// ---------------------------------------------------------------------------
+// Libro de aperturas (base publica de Lichess, CC0)
+// ---------------------------------------------------------------------------
+/** Hash FNV-1a de una posicion (piezas + turno + enroques). Debe coincidir con scripts/build-openings.mjs */
+export function positionKey(fen) {
+  const s = fen.split(" ").slice(0, 3).join(" ");
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(36);
+}
+
+let bookPromise = null;
+export function loadBook() {
+  bookPromise ||= fetch("/openings.json")
+    .then((r) => (r.ok ? r.json() : []))
+    .then((list) => new Set(list))
+    .catch(() => new Set());
+  return bookPromise;
+}
+
+/** Marca como libro las jugadas mientras la partida siga una linea de apertura conocida. */
+export function bookFlags(history, book) {
+  const flags = [];
+  let inBook = true;
+  for (const m of history) {
+    inBook = inBook && book.has(positionKey(m.after));
+    flags.push(inBook);
+  }
+  return flags;
 }
 
 // ---------------------------------------------------------------------------
@@ -140,7 +181,10 @@ function isSacrifice(move) {
  * @param after  evaluacion de la posicion posterior
  * @param prev   resultado de la clasificacion de la jugada anterior (del rival) o null
  */
-export function classifyMove(move, before, after, prev) {
+// Diferencia de probabilidad de ganar entre la mejor y la segunda jugada para llamarla "Genial".
+const GREAT_GAP = 10;
+
+export function classifyMove(move, before, after, prev, isBook = false) {
   const color = move.color;
   const uci = move.from + move.to + (move.promotion || "");
   const wpBefore = winPctFor(before, color);
@@ -157,12 +201,12 @@ export function classifyMove(move, before, after, prev) {
   else if (loss <= 20) cls = "mistake";
   else cls = "blunder";
 
-  // Gran jugada: la unica buena; la segunda opcion del motor es mucho peor.
+  // Genial: la unica buena; la segunda opcion del motor es bastante peor.
   const second = before.lines?.[1];
   if (cls === "best" && legalCount > 1 && second && !after.winner) {
     const wpSecond = winPctFor(second, color);
     const isRecapture = prev?.move?.captured && prev.move.to === move.to && move.captured;
-    if (wpBefore - wpSecond >= 15 && !isRecapture && wpAfter >= 35) cls = "great";
+    if (wpBefore - wpSecond >= GREAT_GAP && !isRecapture && wpAfter >= 35) cls = "great";
   }
 
   // Brillante: sacrificio de material que es la mejor jugada (o casi) y deja buena posicion.
@@ -170,10 +214,16 @@ export function classifyMove(move, before, after, prev) {
     if (isSacrifice(move)) cls = "brilliant";
   }
 
-  // Oportunidad perdida: el rival se equivoco y no lo aprovechamos.
-  if ((cls === "mistake" || cls === "blunder") && prev && ["mistake", "blunder", "miss"].includes(prev.cls)) {
-    if (wpAfter >= 45) cls = "miss";
+  // Omision: habia una oportunidad clara (el rival acababa de fallar, o el motor
+  // veia una jugada muy fuerte) y se dejo pasar, pero sin llegar a perder la partida.
+  // Un error grave (> 20 %) siempre se queda como error grave.
+  if (cls === "mistake") {
+    const hadChance = (prev && prev.loss >= 10) || wpBefore >= 70;
+    if (hadChance && wpAfter >= 35) cls = "miss";
   }
+
+  // Libro: la partida sigue una linea de apertura conocida (y no es un error).
+  if (isBook && ["best", "excellent", "good", "great"].includes(cls)) cls = "book";
 
   return {
     cls,
@@ -203,8 +253,9 @@ export function explain(result, before, after) {
 
   if (cls === "brilliant") parts.push("Sacrificas material y la posición sigue siendo muy buena.");
   if (cls === "great") parts.push("Era la única jugada buena en esta posición.");
-  if (cls === "miss") parts.push("Tu rival se había equivocado y no lo aprovechaste.");
-  if (!["best", "great", "brilliant"].includes(cls) && bestSan) parts.push(`La mejor era ${bestSan}.`);
+  if (cls === "miss") parts.push("Tenías una buena oportunidad y la dejaste pasar.");
+  if (cls === "book") parts.push("Es teoría de apertura conocida.");
+  if (!["best", "great", "brilliant", "book"].includes(cls) && bestSan) parts.push(`La mejor era ${bestSan}.`);
 
   return { title: `${move.san} es ${c.phrase}`, detail: parts.join(" ") };
 }
@@ -212,15 +263,43 @@ export function explain(result, before, after) {
 // ---------------------------------------------------------------------------
 // Resumen por jugador
 // ---------------------------------------------------------------------------
-export function summarize(results) {
+/**
+ * Precision de partida con el metodo de Lichess: mitad media ponderada por la
+ * volatilidad de la partida, mitad media armonica (que castiga mucho los errores graves).
+ * @param results jugadas clasificadas
+ * @param evals   evaluaciones de cada posicion (0..n)
+ */
+export function summarize(results, evals = []) {
   const empty = () => ({ accuracy: null, counts: Object.fromEntries(Object.keys(CLASSES).map((k) => [k, 0])) });
   const out = { w: empty(), b: empty() };
+
+  // Pesos: desviacion estandar de la probabilidad de ganar en ventanas deslizantes.
+  const wins = evals.map((e) => whiteWinPct(e));
+  const size = Math.max(2, Math.min(8, Math.floor(wins.length / 10)));
+  const windows = [];
+  for (let i = 0; i < Math.min(size, wins.length) - 2; i++) windows.push(wins.slice(0, size));
+  for (let i = 0; i + size <= wins.length; i++) windows.push(wins.slice(i, i + size));
+  const weights = windows.map((xs) => Math.max(0.5, Math.min(12, stdDev(xs))));
+
   for (const color of ["w", "b"]) {
-    const mine = results.filter((r) => r && r.move.color === color);
-    if (mine.length) {
-      out[color].accuracy = mine.reduce((s, r) => s + r.accuracy, 0) / mine.length;
-      for (const r of mine) out[color].counts[r.cls]++;
-    }
+    const accs = [];
+    const ws = [];
+    results.forEach((r, i) => {
+      if (!r || r.move.color !== color) return;
+      out[color].counts[r.cls]++;
+      accs.push(r.accuracy);
+      ws.push(weights[i] ?? 1);
+    });
+    if (!accs.length) continue;
+    const totalW = ws.reduce((s, w) => s + w, 0);
+    const weighted = accs.reduce((s, a, i) => s + a * ws[i], 0) / totalW;
+    const harmonic = accs.length / accs.reduce((s, a) => s + 1 / Math.max(a, 1), 0);
+    out[color].accuracy = (weighted + harmonic) / 2;
   }
   return out;
+}
+
+function stdDev(xs) {
+  const m = xs.reduce((s, x) => s + x, 0) / xs.length;
+  return Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / xs.length);
 }
