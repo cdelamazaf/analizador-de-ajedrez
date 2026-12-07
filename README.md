@@ -2,7 +2,7 @@
 
 Analiza tus partidas de **Chess.com** jugada por jugada con **Stockfish**, directamente en el navegador.
 
-- Busca cualquier usuario de Chess.com y elige una de sus partidas recientes (perfil, ratings y partidas salen de la API pública de Chess.com).
+- Busca cualquier usuario de Chess.com y elige una de sus partidas recientes, con filtros por Rápidas, Blitz, Bala y Diarias (hasta 30 de cada ritmo de los últimos 6 meses, desde la API pública de Chess.com).
 - También acepta el enlace de una partida (`chess.com/game/live/...`) o un PGN pegado.
 - **Barra de evaluación** que se mueve en cada jugada.
 - **Jugadas clasificadas**: Brillante, Genial, Libro, Mejor, Excelente, Buena, Imprecisión, Error, Omisión y Error grave.

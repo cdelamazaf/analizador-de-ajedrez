@@ -361,9 +361,11 @@ async function showPlayer(user) {
         <h3>Partidas recientes</h3>
         <div class="filters">
           <button class="filter active" data-f="all">Todas</button>
-          ${Object.entries(TIME_CLASS)
-            .filter(([k]) => games.some((g) => g.timeClass === k))
-            .map(([k, v]) => `<button class="filter" data-f="${k}">${v.icon} ${v.label}</button>`)
+          ${["rapid", "blitz", "bullet", "daily"]
+            .map((k) => {
+              const n = games.filter((g) => g.timeClass === k).length;
+              return `<button class="filter" data-f="${k}">${TIME_CLASS[k].icon} ${TIME_CLASS[k].label} <span class="filter-n">${n}</span></button>`;
+            })
             .join("")}
         </div>
       </div>
@@ -375,7 +377,11 @@ async function showPlayer(user) {
   const renderList = (filter) => {
     const list = games.filter((g) => filter === "all" || g.timeClass === filter);
     if (!list.length) {
-      listEl.innerHTML = `<p class="empty">No hay partidas recientes.</p>`;
+      listEl.innerHTML = `<p class="empty">${
+        filter === "all"
+          ? "No hay partidas recientes."
+          : `No hay partidas de ${TIME_CLASS[filter].label.toLowerCase()} en los últimos 6 meses.`
+      }</p>`;
       return;
     }
     listEl.innerHTML = list
