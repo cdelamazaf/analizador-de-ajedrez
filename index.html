@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Analizador de Ajedrez</title>
+    <meta name="description" content="Analiza tus partidas de Chess.com jugada por jugada con Stockfish: barra de evaluación, precisión, mejores jugadas y clasificación de movimientos." />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="#/">
+        <svg class="brand-icon" viewBox="0 0 40 40"><use href="/pieces.svg#wn" /></svg>
+        <span>Analizador <b>de Ajedrez</b></span>
+      </a>
+      <form class="top-search" id="topSearch" autocomplete="off">
+        <input name="user" placeholder="Buscar usuario de Chess.com" aria-label="Usuario de Chess.com" />
+      </form>
+    </header>
+    <main id="app"></main>
+    <footer class="footer">
+      Datos de la <a href="https://www.chess.com/news/view/published-data-api" target="_blank" rel="noopener">API pública de Chess.com</a>.
+      Motor <a href="https://stockfishchess.org" target="_blank" rel="noopener">Stockfish</a> (GPLv3) ejecutándose en tu navegador.
+      Piezas de Cburnett (CC BY-SA 3.0). Proyecto independiente, sin relación con Chess.com.
+    </footer>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

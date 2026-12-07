@@ -1,0 +1,63 @@
+# Analizador de Ajedrez
+
+Analiza tus partidas de **Chess.com** jugada por jugada con **Stockfish**, directamente en el navegador.
+
+- Busca cualquier usuario de Chess.com y elige una de sus partidas recientes (perfil, ratings y partidas salen de la API pública de Chess.com).
+- También acepta el enlace de una partida (`chess.com/game/live/...`) o un PGN pegado.
+- **Barra de evaluación** que se mueve en cada jugada.
+- **Jugadas clasificadas**: Brillante, Gran jugada, Mejor, Excelente, Buena, Imprecisión, Error, Oportunidad perdida y Error grave.
+- Botón **💡 Mejor jugada**: muestra con una flecha la mejor jugada en la posición actual, sea tuya o de tu rival, con la línea principal.
+- Botón **Ver la mejor** en cada jugada mala para ver qué había que jugar.
+- **Precisión** de cada jugador, resumen de jugadas y gráfico de evaluación clicable.
+- Relojes de la partida, atajos de teclado (← → Inicio Fin, F para girar, B para mejor jugada).
+- Los análisis se guardan en el navegador, así que volver a abrir una partida es instantáneo.
+
+## Cómo funciona
+
+| Parte | Dónde corre |
+|---|---|
+| Interfaz (Vite + JavaScript) | Navegador |
+| Stockfish 19 lite (WASM, un hilo) | Navegador, en un Web Worker |
+| `/api/player`, `/api/game` (proxy a Chess.com) | Funciones serverless de Vercel |
+
+Como el motor corre en el navegador de cada visitante, el servidor no hace trabajo pesado y entra en el plan gratuito de Vercel.
+
+## Desarrollo
+
+```powershell
+npm install
+npm run dev
+```
+
+Abre http://localhost:5173. El servidor de Vite también sirve las rutas `/api` en local.
+
+## Despliegue en Vercel
+
+1. Importa este repositorio en https://vercel.com/new (detecta Vite solo).
+2. Cada `git push` a `main` vuelve a publicar la página.
+
+## Clasificación de jugadas
+
+Se calcula la probabilidad de ganar antes y después de cada jugada (fórmula de Lichess) y se mira cuánto se pierde:
+
+| Pérdida | Clasificación |
+|---|---|
+| Jugada del motor | Mejor |
+| ≤ 2 % | Excelente |
+| ≤ 5 % | Buena |
+| ≤ 10 % | Imprecisión |
+| ≤ 20 % | Error |
+| > 20 % | Error grave |
+
+- **Gran jugada**: es la mejor y la segunda opción del motor pierde 15 % o más.
+- **Brillante**: buena jugada que deja una pieza a merced del rival (sacrificio) y la posición sigue siendo buena.
+- **Oportunidad perdida**: el rival se equivocó y tu jugada desaprovechó la ventaja sin llegar a perder.
+
+## Créditos y licencia
+
+- [Stockfish](https://stockfishchess.org) vía [stockfish.js](https://github.com/nmrugg/stockfish.js) (GPLv3).
+- Piezas de Cburnett, Wikimedia Commons (CC BY-SA 3.0), adaptadas por cm-chessboard.
+- [chess.js](https://github.com/jhlywa/chess.js) (BSD-2).
+- Datos de la [API pública de Chess.com](https://www.chess.com/news/view/published-data-api). Proyecto independiente, sin relación con Chess.com.
+
+Código bajo GPL-3.0 (por incluir Stockfish).

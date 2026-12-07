@@ -1,0 +1,900 @@
+import "./style.css";
+import { Chess } from "chess.js";
+import { Engine } from "./engine.js";
+import { Board } from "./board.js";
+import {
+  CLASSES,
+  classifyMove,
+  evalBarPct,
+  explain,
+  formatEval,
+  pvToSan,
+  summarize,
+  terminalEval,
+  uciToSan,
+  whiteWinPct,
+} from "./analysis.js";
+
+const app = document.getElementById("app");
+const DEPTHS = { 12: "Rápido", 14: "Normal", 18: "Profundo" };
+const CACHE_VERSION = "v1";
+
+// ---------------------------------------------------------------------------
+// Utilidades
+// ---------------------------------------------------------------------------
+const esc = (s) =>
+  String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+async function api(path) {
+  const r = await fetch(path);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || `Error ${r.status}`);
+  return data;
+}
+
+function flag(code) {
+  if (!code || !/^[A-Z]{2}$/.test(code) || code.startsWith("X")) return "";
+  // Las banderas emoji no se ven en Windows, asi que usamos imagenes.
+  return `<img class="flag-img" src="https://flagcdn.com/w40/${code.toLowerCase()}.png" alt="${code}" title="${code}" />`;
+}
+
+function icon(cls, size = "") {
+  const c = CLASSES[cls];
+  if (!c) return "";
+  return `<span class="cls-icon ${size}" style="--c:${c.color}" title="${c.label}">${c.symbol}</span>`;
+}
+
+function formatClock(sec) {
+  if (sec == null) return "";
+  const s = Math.max(0, sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  const ss = r < 10 && s < 20 ? r.toFixed(1).padStart(4, "0") : String(Math.floor(r)).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${ss}` : `${m}:${ss}`;
+}
+
+const TIME_CLASS = {
+  bullet: { label: "Bala", icon: "•" },
+  blitz: { label: "Blitz", icon: "⚡" },
+  rapid: { label: "Rápidas", icon: "⏱" },
+  daily: { label: "Diarias", icon: "☀" },
+};
+
+const DRAWS = ["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"];
+
+function translateTermination(t) {
+  if (!t) return "";
+  return t
+    .replace(/ won by checkmate/, " ganó por jaque mate")
+    .replace(/ won by resignation/, " ganó por abandono")
+    .replace(/ won on time/, " ganó por tiempo")
+    .replace(/ won - game abandoned/, " ganó (partida abandonada)")
+    .replace(/Game drawn by agreement/, "Tablas por acuerdo")
+    .replace(/Game drawn by repetition/, "Tablas por repetición")
+    .replace(/Game drawn by stalemate/, "Tablas por ahogado")
+    .replace(/Game drawn by insufficient material/, "Tablas por material insuficiente")
+    .replace(/Game drawn by timeout vs insufficient material/, "Tablas: tiempo contra material insuficiente")
+    .replace(/Game drawn by 50-move rule/, "Tablas por la regla de 50 jugadas");
+}
+
+function recentUsers() {
+  try {
+    return JSON.parse(localStorage.getItem("aa:recent") || "[]");
+  } catch {
+    return [];
+  }
+}
+
+function rememberUser(name) {
+  const list = [name, ...recentUsers().filter((u) => u.toLowerCase() !== name.toLowerCase())].slice(0, 6);
+  localStorage.setItem("aa:recent", JSON.stringify(list));
+}
+
+const CHESSCOM_GAME_RE = /chess\.com\/(?:analysis\/)?(?:game\/)?(live|daily)(?:\/game)?\/(\d+)/i;
+
+function handleSourceInput(text) {
+  const t = text.trim();
+  if (!t) return;
+  const m = t.match(CHESSCOM_GAME_RE);
+  if (m) {
+    location.hash = `#/g/${m[1].toLowerCase()}/${m[2]}`;
+    return;
+  }
+  if (/^[A-Za-z0-9_-]{2,30}$/.test(t)) {
+    location.hash = `#/u/${encodeURIComponent(t)}`;
+    return;
+  }
+  sessionStorage.setItem("aa:pgn", t);
+  if (location.hash === "#/pgn") route();
+  else location.hash = "#/pgn";
+}
+
+// ---------------------------------------------------------------------------
+// Datos de Chess.com
+// ---------------------------------------------------------------------------
+const playerCache = new Map();
+async function loadPlayer(user) {
+  const key = user.toLowerCase();
+  if (!playerCache.has(key)) {
+    const p = api(`/api/player?user=${encodeURIComponent(key)}`);
+    playerCache.set(key, p);
+    p.catch(() => playerCache.delete(key));
+  }
+  return playerCache.get(key);
+}
+
+// ---------------------------------------------------------------------------
+// Construccion de una partida normalizada
+// ---------------------------------------------------------------------------
+function openingName(h) {
+  if (h.Opening) return h.Opening;
+  const m = (h.ECOUrl || "").match(/openings\/(.+)$/);
+  if (!m) return h.ECO || "";
+  return decodeURIComponent(m[1]).replace(/-/g, " ").replace(/\.{3}/g, "…");
+}
+
+function parseClock(comment) {
+  const m = comment?.match(/\[%clk\s+(\d+):(\d+):(\d+(?:\.\d+)?)\]/);
+  if (!m) return null;
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]);
+}
+
+const clean = (v) => (v && v !== "?" ? String(v) : "");
+
+function buildGame(chess, { key, url, headers }) {
+  const history = chess.history({ verbose: true });
+  const comments = new Map(chess.getComments().map((c) => [c.fen, c.comment]));
+  const fens = [history.length ? history[0].before : chess.fen(), ...history.map((m) => m.after)];
+  const clocks = history.map((m) => parseClock(comments.get(m.after)));
+  const tc = String(headers.TimeControl || "");
+  const initialClock = /^\d+(\+\d+)?$/.test(tc) ? Number(tc.split("+")[0]) : null;
+  return {
+    key,
+    url,
+    headers,
+    history,
+    fens,
+    clocks,
+    initialClock,
+    white: { name: clean(headers.White) || "Blancas", rating: clean(headers.WhiteElo) },
+    black: { name: clean(headers.Black) || "Negras", rating: clean(headers.BlackElo) },
+    result: headers.Result || "*",
+    opening: openingName(headers),
+    termination: translateTermination(headers.Termination),
+  };
+}
+
+function gameFromPgn(pgn, meta = {}) {
+  const chess = new Chess();
+  try {
+    chess.loadPgn(pgn);
+  } catch {
+    throw new Error("No pude leer ese PGN. Revisa que esté completo.");
+  }
+  if (!chess.history().length) throw new Error("El PGN no tiene jugadas.");
+  const headers = chess.getHeaders();
+  return buildGame(chess, { key: meta.key || `pgn:${hash(pgn)}`, url: meta.url || headers.Link || "", headers });
+}
+
+function gameFromMoves(data) {
+  const h = data.headers || {};
+  const chess = new Chess();
+  for (const uci of data.moves) {
+    try {
+      chess.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] });
+    } catch {
+      break;
+    }
+  }
+  const headers = {};
+  for (const [k, v] of Object.entries(h)) headers[k] = String(v);
+  return buildGame(chess, { key: `cc:${data.id}`, url: data.url, headers });
+}
+
+function hash(s) {
+  let h = 0;
+  for (let i = 0; i < s.length; i++) h = (Math.imul(31, h) + s.charCodeAt(i)) | 0;
+  return (h >>> 0).toString(36);
+}
+
+// ---------------------------------------------------------------------------
+// Router
+// ---------------------------------------------------------------------------
+let routeToken = 0;
+let cleanup = null;
+
+function route() {
+  routeToken++;
+  if (cleanup) {
+    cleanup();
+    cleanup = null;
+  }
+  window.scrollTo(0, 0);
+  const parts = location.hash
+    .replace(/^#\/?/, "")
+    .split("/")
+    .filter(Boolean)
+    .map(decodeURIComponent);
+  if (parts[0] === "u" && parts[1] && parts[2]) return showGameFromPlayer(parts[1], parts[2]);
+  if (parts[0] === "u" && parts[1]) return showPlayer(parts[1]);
+  if (parts[0] === "g" && parts[1] && parts[2]) return showGameFromLink(parts[1], parts[2]);
+  if (parts[0] === "pgn") return showPgn();
+  return showHome();
+}
+
+window.addEventListener("hashchange", route);
+
+document.getElementById("topSearch").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const input = e.target.user;
+  handleSourceInput(input.value);
+  input.value = "";
+  input.blur();
+});
+
+function showLoading(text) {
+  app.innerHTML = `<div class="center-state"><div class="spinner"></div><p>${esc(text)}</p></div>`;
+}
+
+function showError(msg) {
+  app.innerHTML = `<div class="center-state error">
+    <div class="err-icon">!</div>
+    <p>${esc(msg)}</p>
+    <a class="btn btn-primary" href="#/">Volver al inicio</a></div>`;
+}
+
+// ---------------------------------------------------------------------------
+// Inicio
+// ---------------------------------------------------------------------------
+function showHome() {
+  const recent = recentUsers();
+  app.innerHTML = `
+  <section class="hero">
+    <div class="hero-board-wrap"><div id="heroBoard"></div></div>
+    <div class="hero-text">
+      <h1>Analiza tus partidas<br/>como un <span class="accent">gran maestro</span></h1>
+      <p class="lead">Escribe tu usuario de Chess.com, elige una partida y descubre tus jugadas brillantes,
+      tus errores y la mejor jugada en cada posición. Todo gratis y en tu navegador.</p>
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-tab="user">Usuario</button>
+        <button class="tab" data-tab="pgn">Enlace o PGN</button>
+      </div>
+      <form id="userForm" class="search-big" autocomplete="off">
+        <input name="user" placeholder="Tu usuario de Chess.com" required autofocus />
+        <button class="btn btn-primary btn-lg">Buscar partidas</button>
+      </form>
+      <form id="pgnForm" class="pgn-form" hidden>
+        <textarea name="pgn" rows="5" placeholder="Pega el enlace de una partida (chess.com/game/live/...) o un PGN completo"></textarea>
+        <button class="btn btn-primary btn-lg">Analizar partida</button>
+      </form>
+      ${
+        recent.length
+          ? `<div class="recent"><span>Recientes:</span>${recent
+              .map((u) => `<a class="chip" href="#/u/${encodeURIComponent(u)}">${esc(u)}</a>`)
+              .join("")}</div>`
+          : ""
+      }
+    </div>
+  </section>
+  <section class="features">
+    ${feature("Barra de evaluación", "Ve en cada jugada quién va ganando y por cuánto, igual que en una transmisión.", `<div class="mini-bar"><div></div></div>`)}
+    ${feature("Jugadas clasificadas", "Brillante, gran jugada, mejor, imprecisión, error, error grave… en cada movimiento.", `${icon("brilliant")}${icon("great")}${icon("blunder")}`)}
+    ${feature("Mejor jugada", "Un botón te muestra la mejor jugada en cualquier posición, tuya o de tu rival.", `<span class="bulb">💡</span>`)}
+    ${feature("Precisión", "Tu precisión y la de tu rival, con el gráfico de evaluación de toda la partida.", `<span class="big-acc">87.4</span>`)}
+  </section>`;
+
+  const hb = new Board(document.getElementById("heroBoard"));
+  hb.set({
+    fen: "r1bqkb1r/pppp1Qpp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 0 4",
+    lastMove: { from: "h5", to: "f7" },
+    badge: "brilliant",
+    arrows: [],
+  });
+
+  const tabs = app.querySelectorAll(".tab");
+  tabs.forEach((t) =>
+    t.addEventListener("click", () => {
+      tabs.forEach((x) => x.classList.toggle("active", x === t));
+      app.querySelector("#userForm").hidden = t.dataset.tab !== "user";
+      app.querySelector("#pgnForm").hidden = t.dataset.tab !== "pgn";
+    })
+  );
+  app.querySelector("#userForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    handleSourceInput(e.target.user.value);
+  });
+  app.querySelector("#pgnForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    handleSourceInput(e.target.pgn.value);
+  });
+}
+
+function feature(title, text, visual) {
+  return `<article class="feature"><div class="feature-visual">${visual}</div><h3>${title}</h3><p>${text}</p></article>`;
+}
+
+// ---------------------------------------------------------------------------
+// Perfil + lista de partidas
+// ---------------------------------------------------------------------------
+async function showPlayer(user) {
+  const token = routeToken;
+  showLoading(`Buscando a ${user} en Chess.com…`);
+  let data;
+  try {
+    data = await loadPlayer(user);
+  } catch (e) {
+    if (token === routeToken) showError(e.message);
+    return;
+  }
+  if (token !== routeToken) return;
+  rememberUser(data.profile.username);
+
+  const { profile, ratings, games } = data;
+  const me = profile.username.toLowerCase();
+  const ratingChip = (key, label) =>
+    ratings[key]
+      ? `<div class="rating-chip"><span class="tc-icon">${TIME_CLASS[key].icon}</span><div><small>${label}</small><b>${ratings[key].rating}</b></div></div>`
+      : "";
+
+  app.innerHTML = `
+  <section class="player-page">
+    <div class="card profile">
+      ${
+        profile.avatar
+          ? `<img class="avatar-lg" src="${esc(profile.avatar)}" alt="" />`
+          : `<div class="avatar-lg placeholder">${esc(profile.username[0].toUpperCase())}</div>`
+      }
+      <div class="profile-info">
+        <h2>${profile.title ? `<span class="title-badge">${esc(profile.title)}</span>` : ""}${esc(profile.username)} <span class="flag">${flag(profile.country)}</span></h2>
+        ${profile.name ? `<p class="muted">${esc(profile.name)}</p>` : ""}
+        <a class="muted small" href="${esc(profile.url)}" target="_blank" rel="noopener">Ver perfil en Chess.com ↗</a>
+      </div>
+      <div class="ratings">
+        ${ratingChip("rapid", "Rápidas")}${ratingChip("blitz", "Blitz")}${ratingChip("bullet", "Bala")}${ratingChip("daily", "Diarias")}
+      </div>
+    </div>
+    <div class="card games">
+      <div class="games-head">
+        <h3>Partidas recientes</h3>
+        <div class="filters">
+          <button class="filter active" data-f="all">Todas</button>
+          ${Object.entries(TIME_CLASS)
+            .filter(([k]) => games.some((g) => g.timeClass === k))
+            .map(([k, v]) => `<button class="filter" data-f="${k}">${v.icon} ${v.label}</button>`)
+            .join("")}
+        </div>
+      </div>
+      <div class="game-list" id="gameList"></div>
+    </div>
+  </section>`;
+
+  const listEl = app.querySelector("#gameList");
+  const renderList = (filter) => {
+    const list = games.filter((g) => filter === "all" || g.timeClass === filter);
+    if (!list.length) {
+      listEl.innerHTML = `<p class="empty">No hay partidas recientes.</p>`;
+      return;
+    }
+    listEl.innerHTML = list
+      .map((g) => {
+        const mine = g.white.username.toLowerCase() === me ? g.white : g.black;
+        const res = mine.result === "win" ? "win" : DRAWS.includes(mine.result) ? "draw" : "loss";
+        const resLabel = { win: "+", draw: "=", loss: "−" }[res];
+        const date = new Date(g.endTime * 1000).toLocaleDateString("es", { day: "numeric", month: "short", year: "numeric" });
+        const tc = TIME_CLASS[g.timeClass] || { icon: "", label: g.timeClass };
+        const p = (s, color) =>
+          `<div class="gl-player"><span class="sq-color ${color}"></span><span class="${s.username.toLowerCase() === me ? "me" : ""}">${esc(s.username)}</span> <span class="muted">(${s.rating ?? "?"})</span></div>`;
+        return `<a class="game-row" href="#/u/${encodeURIComponent(profile.username)}/${g.id}">
+          <span class="gl-tc" title="${tc.label}">${tc.icon}</span>
+          <div class="gl-players">${p(g.white, "w")}${p(g.black, "b")}</div>
+          <span class="gl-result ${res}">${resLabel}</span>
+          <span class="gl-date muted">${date}</span>
+          <span class="btn btn-small btn-primary">Analizar</span>
+        </a>`;
+      })
+      .join("");
+  };
+  renderList("all");
+  app.querySelectorAll(".filter").forEach((b) =>
+    b.addEventListener("click", () => {
+      app.querySelectorAll(".filter").forEach((x) => x.classList.toggle("active", x === b));
+      renderList(b.dataset.f);
+    })
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Entradas a la vista de analisis
+// ---------------------------------------------------------------------------
+async function showGameFromPlayer(user, id) {
+  const token = routeToken;
+  showLoading("Cargando partida…");
+  try {
+    const data = await loadPlayer(user);
+    if (token !== routeToken) return;
+    const g = data.games.find((x) => x.id === id);
+    let game;
+    if (g) game = gameFromPgn(g.pgn, { key: `cc:${g.id}`, url: g.url });
+    else game = gameFromMoves(await api(`/api/game?type=live&id=${encodeURIComponent(id)}`));
+    if (token !== routeToken) return;
+    const isBlack = game.black.name.toLowerCase() === data.profile.username.toLowerCase();
+    const avatars = { [isBlack ? "b" : "w"]: data.profile.avatar };
+    showAnalysis(game, { flipped: isBlack, avatars, backHref: `#/u/${encodeURIComponent(data.profile.username)}` });
+  } catch (e) {
+    if (token === routeToken) showError(e.message);
+  }
+}
+
+async function showGameFromLink(type, id) {
+  const token = routeToken;
+  showLoading("Descargando partida de Chess.com…");
+  try {
+    const data = await api(`/api/game?type=${encodeURIComponent(type)}&id=${encodeURIComponent(id)}`);
+    if (token !== routeToken) return;
+    showAnalysis(gameFromMoves(data), {});
+  } catch (e) {
+    if (token === routeToken) showError(e.message);
+  }
+}
+
+function showPgn() {
+  const pgn = sessionStorage.getItem("aa:pgn");
+  if (!pgn) return showHome();
+  try {
+    showAnalysis(gameFromPgn(pgn), {});
+  } catch (e) {
+    showError(e.message);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Vista de analisis
+// ---------------------------------------------------------------------------
+let engine = null;
+const getEngine = () => (engine ||= new Engine());
+
+function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) {
+  const token = routeToken;
+  const n = game.history.length;
+  const st = {
+    ply: 0,
+    flipped,
+    showBest: false,
+    previewBest: false,
+    depth: Number(localStorage.getItem("aa:depth")) || 14,
+    evals: new Array(n + 1),
+    results: new Array(n),
+    done: 0,
+  };
+  if (!DEPTHS[st.depth]) st.depth = 14;
+
+  const h = { ...game.headers };
+  if (h.Date?.includes("?")) delete h.Date;
+  const tc = h.TimeControl ? formatTimeControl(h.TimeControl) : "";
+  app.innerHTML = `
+  <section class="analysis">
+    <div class="board-area">
+      <div class="evalbar" id="evalbar"><div class="evalbar-fill"></div><span class="evalbar-label"></span></div>
+      <div class="board-col">
+        <div class="player-bar" id="barTop"></div>
+        <div id="board"></div>
+        <div class="player-bar" id="barBottom"></div>
+      </div>
+    </div>
+    <aside class="panel">
+      <div class="panel-head">
+        <a class="back" href="${backHref}" title="Volver">‹</a>
+        <span class="panel-title">★ Revisión de partida</span>
+        <select id="depth" title="Profundidad del análisis">
+          ${Object.entries(DEPTHS)
+            .map(([d, l]) => `<option value="${d}" ${Number(d) === st.depth ? "selected" : ""}>${l} (prof. ${d})</option>`)
+            .join("")}
+        </select>
+      </div>
+      <div class="panel-top">
+        <div class="progress" id="progress"><div class="progress-bar"><div></div></div><span></span></div>
+        <div class="feedback" id="feedback"></div>
+      </div>
+      <div class="panel-body" id="panelBody">
+        <div class="graph" id="graph"></div>
+        <div class="game-info">
+          ${game.opening ? `<div><span class="muted">Apertura</span> ${esc(game.opening)}</div>` : ""}
+          <div><span class="muted">Resultado</span> <b>${esc(game.result)}</b> ${game.termination ? `· ${esc(game.termination)}` : ""}</div>
+          ${tc || h.Date ? `<div class="muted small">${esc([tc, h.Date?.replace(/\./g, "/")].filter(Boolean).join(" · "))}${game.url ? ` · <a href="${esc(game.url)}" target="_blank" rel="noopener">Ver en Chess.com ↗</a>` : ""}</div>` : ""}
+        </div>
+        <div class="summary" id="summary"></div>
+        <div class="moves" id="moves"></div>
+      </div>
+      <div class="controls">
+        <button class="ctl" data-a="first" title="Inicio (Inicio)">⏮</button>
+        <button class="ctl" data-a="prev" title="Anterior (←)">◀</button>
+        <button class="ctl" data-a="next" title="Siguiente (→)">▶</button>
+        <button class="ctl" data-a="last" title="Final (Fin)">⏭</button>
+        <button class="ctl" data-a="flip" title="Girar tablero (F)">⇅</button>
+        <button class="btn btn-best" id="bestBtn" title="Mostrar la mejor jugada (B)">💡 Mejor jugada</button>
+      </div>
+    </aside>
+  </section>`;
+
+  const board = new Board(app.querySelector("#board"));
+  board.setFlipped(st.flipped);
+  const $ = (s) => app.querySelector(s);
+
+  // ---------- render ----------
+  function playerBar(color) {
+    const p = color === "w" ? game.white : game.black;
+    const clock = clockAt(color);
+    const av = avatars[color]
+      ? `<img class="avatar" src="${esc(avatars[color])}" alt="" />`
+      : `<div class="avatar placeholder ${color}">${esc(p.name[0]?.toUpperCase() || "?")}</div>`;
+    const sum = st.summary?.[color];
+    return `${av}<div class="pb-name"><b>${esc(p.name)}</b> ${p.rating ? `<span class="muted">(${esc(p.rating)})</span>` : ""}</div>
+      ${sum?.accuracy != null && st.done === n ? `<span class="pb-acc" title="Precisión">${sum.accuracy.toFixed(1)}%</span>` : ""}
+      ${clock != null ? `<div class="clock ${color} ${sideToMove() === color && st.ply < n ? "active" : ""}">${formatClock(clock)}</div>` : ""}`;
+  }
+
+  function clockAt(color) {
+    if (!game.clocks.some((c) => c != null)) return null;
+    for (let i = st.ply - 1; i >= 0; i--) {
+      if (game.history[i].color === color && game.clocks[i] != null) return game.clocks[i];
+    }
+    return game.initialClock;
+  }
+
+  const sideToMove = () => game.fens[st.ply].split(" ")[1];
+
+  function renderBoard(animate = false) {
+    const k = st.ply;
+    if (st.previewBest && k > 0 && st.results[k - 1]) {
+      const r = st.results[k - 1];
+      const best = r.bestUci;
+      board.set({
+        fen: game.fens[k - 1],
+        lastMove: k > 1 ? game.history[k - 2] : null,
+        arrows: best ? [{ from: best.slice(0, 2), to: best.slice(2, 4), color: "#81b64c" }] : [],
+      });
+      return;
+    }
+    const mv = k > 0 ? game.history[k - 1] : null;
+    const arrows = [];
+    const ev = st.evals[k];
+    if (st.showBest && ev?.best) arrows.push({ from: ev.best.slice(0, 2), to: ev.best.slice(2, 4), color: "#81b64c" });
+    let lastMove = null;
+    if (mv) {
+      lastMove = { from: mv.from, to: mv.to };
+      if (mv.flags.includes("k") || mv.flags.includes("q")) {
+        const r = mv.color === "w" ? "1" : "8";
+        lastMove.castle = mv.flags.includes("k") ? { from: "h" + r, to: "f" + r } : { from: "a" + r, to: "d" + r };
+      }
+    }
+    board.set({ fen: game.fens[k], lastMove, badge: st.results[k - 1]?.cls, arrows, animate });
+  }
+
+  function renderEvalBar() {
+    const ev = st.evals[st.ply];
+    const bar = $("#evalbar");
+    bar.classList.toggle("flipped", st.flipped);
+    const pct = ev ? evalBarPct(ev) : 50;
+    bar.querySelector(".evalbar-fill").style.height = pct + "%";
+    const label = bar.querySelector(".evalbar-label");
+    label.textContent = ev ? formatEval(ev, { short: true }) : "";
+    const whiteAhead = pct >= 50;
+    label.className = "evalbar-label " + (whiteAhead ? "on-white" : "on-black");
+    // La etiqueta va en el extremo del bando que va ganando.
+    const atBottom = whiteAhead !== st.flipped;
+    label.style.top = atBottom ? "auto" : "6px";
+    label.style.bottom = atBottom ? "6px" : "auto";
+  }
+
+  function renderBars() {
+    const top = st.flipped ? "w" : "b";
+    const bottom = st.flipped ? "b" : "w";
+    $("#barTop").innerHTML = playerBar(top);
+    $("#barBottom").innerHTML = playerBar(bottom);
+  }
+
+  function renderProgress() {
+    const el = $("#progress");
+    if (st.done >= n) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    const pct = n ? Math.round((st.done / n) * 100) : 100;
+    el.querySelector(".progress-bar div").style.width = pct + "%";
+    el.querySelector("span").textContent = `Analizando con Stockfish… ${st.done}/${n} jugadas`;
+  }
+
+  function renderFeedback() {
+    const el = $("#feedback");
+    const k = st.ply;
+    const ev = st.evals[k];
+    let html = "";
+    if (k === 0) {
+      html = `<div class="fb-main"><div class="fb-coach">♟</div><div><div class="fb-title">Posición inicial</div>
+        <div class="fb-detail">${game.opening ? esc(game.opening) + ". " : ""}Usa las flechas o haz clic en una jugada para recorrer la partida.</div></div></div>`;
+    } else {
+      const r = st.results[k - 1];
+      const mv = game.history[k - 1];
+      if (!r) {
+        html = `<div class="fb-main"><div class="fb-coach"><div class="spinner small"></div></div><div><div class="fb-title">${esc(mv.san)}</div><div class="fb-detail">Analizando esta jugada…</div></div></div>`;
+      } else {
+        const ex = explain(r, st.evals[k - 1], st.evals[k]);
+        const c = CLASSES[r.cls];
+        const showAlt = !["best", "great", "brilliant"].includes(r.cls) && r.bestSan;
+        html = `<div class="fb-main" style="--c:${c.color}">
+          ${icon(r.cls, "lg")}
+          <div class="fb-text"><div class="fb-title" style="color:${c.color}">${esc(ex.title)}</div>
+          ${ex.detail ? `<div class="fb-detail">${esc(ex.detail)}</div>` : ""}</div>
+          <span class="eval-chip ${whiteWinPct(ev) >= 50 ? "w" : "b"}">${formatEval(ev)}</span>
+        </div>
+        ${showAlt ? `<button class="btn btn-ghost btn-small" id="previewBtn">${st.previewBest ? "↩ Volver a la jugada" : `👁 Ver la mejor: ${esc(r.bestSan)}`}</button>` : ""}`;
+      }
+    }
+    if (st.showBest) {
+      if (ev?.best) {
+        const who = sideToMove() === "w" ? "blancas" : "negras";
+        const line = pvToSan(game.fens[k], ev.pv, 6);
+        html += `<div class="best-box"><span class="bulb">💡</span><div>
+          <div>Mejor jugada para las <b>${who}</b>: <b class="best-san">${esc(uciToSan(game.fens[k], ev.best))}</b> <span class="muted">(${formatEval(ev)})</span></div>
+          ${line.length > 1 ? `<div class="muted small">Línea: ${esc(formatLine(game.fens[k], line))}</div>` : ""}</div></div>`;
+      } else if (ev?.winner) {
+        html += `<div class="best-box"><span class="bulb">💡</span><div>La partida terminó en esta posición.</div></div>`;
+      } else {
+        html += `<div class="best-box"><span class="bulb">💡</span><div>Calculando la mejor jugada…</div></div>`;
+      }
+    }
+    el.innerHTML = html;
+    el.querySelector("#previewBtn")?.addEventListener("click", () => {
+      st.previewBest = !st.previewBest;
+      renderBoard();
+      renderFeedback();
+    });
+  }
+
+  function renderGraph() {
+    const el = $("#graph");
+    if (!n) {
+      el.innerHTML = "";
+      return;
+    }
+    const W = 600, H = 100;
+    const pts = [];
+    for (let i = 0; i <= n; i++) {
+      if (!st.evals[i]) break;
+      pts.push([(i / n) * W, H - evalBarPct(st.evals[i])]);
+    }
+    const area = pts.length ? `M0,${H} ` + pts.map(([x, y]) => `L${x.toFixed(1)},${y.toFixed(1)}`).join(" ") + ` L${pts.at(-1)[0].toFixed(1)},${H} Z` : "";
+    const dots = st.results
+      .map((r, i) => {
+        if (!r || !["brilliant", "great", "inaccuracy", "mistake", "miss", "blunder"].includes(r.cls)) return "";
+        const x = ((i + 1) / n) * 100;
+        const y = 100 - evalBarPct(st.evals[i + 1]);
+        return `<span class="g-dot" style="left:${x}%;top:${y}%;--c:${CLASSES[r.cls].color}" data-ply="${i + 1}" title="${esc(r.move.san)}: ${CLASSES[r.cls].label}"></span>`;
+      })
+      .join("");
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <rect width="${W}" height="${H}" fill="#403d39"/>
+        <path d="${area}" fill="#f5f5f5"/>
+        <line x1="0" x2="${W}" y1="${H / 2}" y2="${H / 2}" stroke="#8b8987" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".5"/>
+      </svg>
+      <span class="g-cursor" style="left:${(st.ply / n) * 100}%"></span>${dots}`;
+  }
+
+  function renderSummary() {
+    const el = $("#summary");
+    if (st.done < n || !n) {
+      el.innerHTML = "";
+      return;
+    }
+    const s = st.summary;
+    const rows = Object.keys(CLASSES)
+      .map(
+        (k) => `<div class="sum-row" style="--c:${CLASSES[k].color}">
+          <span class="sum-label">${CLASSES[k].label}</span>
+          <span class="sum-n w">${s.w.counts[k]}</span>${icon(k)}<span class="sum-n b">${s.b.counts[k]}</span></div>`
+      )
+      .join("");
+    el.innerHTML = `
+      <div class="acc-row">
+        <div class="acc-player"><span class="muted small">${esc(game.white.name)}</span><div class="acc-box w">${s.w.accuracy?.toFixed(1) ?? "—"}</div></div>
+        <div class="acc-label">Precisión</div>
+        <div class="acc-player"><span class="muted small">${esc(game.black.name)}</span><div class="acc-box b">${s.b.accuracy?.toFixed(1) ?? "—"}</div></div>
+      </div>
+      <div class="sum-table">${rows}</div>`;
+  }
+
+  function renderMoves() {
+    const el = $("#moves");
+    let html = "";
+    const start = game.history[0]?.color === "b" ? 1 : 0;
+    const startNum = Number(game.fens[0].split(" ")[5]) || 1;
+    const cell = (i) => {
+      if (i < 0 || i >= n) return `<span class="mv empty"></span>`;
+      const r = st.results[i];
+      return `<button class="mv ${st.ply === i + 1 ? "active" : ""}" data-ply="${i + 1}">${r ? icon(r.cls, "sm") : ""}<span>${esc(game.history[i].san)}</span></button>`;
+    };
+    for (let row = 0; row * 2 - start < n; row++) {
+      const wi = row * 2 - start;
+      html += `<div class="mv-row"><span class="mv-num">${startNum + row}.</span>${cell(wi)}${cell(wi + 1)}</div>`;
+    }
+    el.innerHTML = html;
+    const active = el.querySelector(".mv.active");
+    if (active) {
+      const body = $("#panelBody");
+      const a = active.getBoundingClientRect();
+      const b = body.getBoundingClientRect();
+      if (a.top < b.top + 40 || a.bottom > b.bottom - 10) body.scrollTop += a.top - b.top - b.height / 2;
+    }
+  }
+
+  function renderAll(animate = false) {
+    renderBoard(animate);
+    renderEvalBar();
+    renderBars();
+    renderProgress();
+    renderFeedback();
+    renderGraph();
+    renderSummary();
+    renderMoves();
+    $("#bestBtn").classList.toggle("on", st.showBest);
+  }
+
+  // ---------- navegacion ----------
+  function go(ply) {
+    const target = Math.max(0, Math.min(n, ply));
+    const animate = target === st.ply + 1;
+    st.ply = target;
+    st.previewBest = false;
+    renderAll(animate);
+  }
+
+  app.querySelector(".controls").addEventListener("click", (e) => {
+    const a = e.target.closest("[data-a]")?.dataset.a;
+    if (a === "first") go(0);
+    if (a === "prev") go(st.ply - 1);
+    if (a === "next") go(st.ply + 1);
+    if (a === "last") go(n);
+    if (a === "flip") {
+      st.flipped = !st.flipped;
+      board.setFlipped(st.flipped);
+      renderAll();
+    }
+  });
+  $("#bestBtn").addEventListener("click", () => {
+    st.showBest = !st.showBest;
+    st.previewBest = false;
+    renderAll();
+  });
+  $("#moves").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-ply]");
+    if (b) go(Number(b.dataset.ply));
+  });
+  $("#graph").addEventListener("click", (e) => {
+    const dot = e.target.closest("[data-ply]");
+    if (dot) return go(Number(dot.dataset.ply));
+    const r = e.currentTarget.getBoundingClientRect();
+    go(Math.round(((e.clientX - r.left) / r.width) * n));
+  });
+  $("#depth").addEventListener("change", (e) => {
+    st.depth = Number(e.target.value);
+    localStorage.setItem("aa:depth", st.depth);
+    run();
+  });
+
+  const onKey = (e) => {
+    if (e.target.matches("input, textarea, select")) return;
+    if (e.key === "ArrowLeft") go(st.ply - 1);
+    else if (e.key === "ArrowRight") go(st.ply + 1);
+    else if (e.key === "Home") go(0);
+    else if (e.key === "End") go(n);
+    else if (e.key === "f" || e.key === "F") {
+      st.flipped = !st.flipped;
+      board.setFlipped(st.flipped);
+      renderAll();
+    } else if (e.key === "b" || e.key === "B") $("#bestBtn").click();
+    else return;
+    e.preventDefault();
+  };
+  document.addEventListener("keydown", onKey);
+
+  // ---------- analisis ----------
+  let runId = 0;
+  cleanup = () => {
+    runId++;
+    document.removeEventListener("keydown", onKey);
+    engine?.stop();
+  };
+
+  async function run() {
+    const my = ++runId;
+    engine?.stop();
+    st.evals = new Array(n + 1);
+    st.results = new Array(n);
+    st.done = 0;
+    st.summary = null;
+    renderAll();
+
+    const cacheKey = `aa:${CACHE_VERSION}:${game.key}:${st.depth}`;
+    let cached = null;
+    try {
+      cached = JSON.parse(localStorage.getItem(cacheKey) || "null");
+    } catch {
+      /* cache corrupta */
+    }
+    const eng = getEngine();
+
+    for (let i = 0; i <= n; i++) {
+      if (my !== runId || token !== routeToken) return;
+      if (cached?.[i]) st.evals[i] = cached[i];
+      else {
+        const chess = new Chess(game.fens[i]);
+        const term = terminalEval(chess);
+        if (term) st.evals[i] = term;
+        else {
+          let lines;
+          try {
+            lines = await eng.analyze(game.fens[i], { depth: st.depth, multipv: 2 });
+          } catch {
+            lines = [];
+          }
+          if (my !== runId || token !== routeToken) return;
+          const top = lines[0] || {};
+          st.evals[i] = {
+            cp: top.cp ?? 0,
+            mate: top.mate ?? null,
+            best: top.move,
+            pv: (top.pv || []).slice(0, 8),
+            lines: lines.map((l) => ({ move: l.move, cp: l.cp, mate: l.mate })),
+          };
+        }
+      }
+      if (i >= 1) {
+        st.results[i - 1] = classifyMove(game.history[i - 1], st.evals[i - 1], st.evals[i], st.results[i - 2] || null);
+        st.done = i;
+      }
+      // Re-render ligero durante el analisis
+      if (i === n || i % 2 === 0 || i === st.ply || i === st.ply + 1) {
+        if (st.done === n) st.summary = summarize(st.results);
+        renderAll();
+      }
+    }
+    st.summary = summarize(st.results);
+    renderAll();
+    try {
+      localStorage.setItem(cacheKey, JSON.stringify(st.evals));
+    } catch {
+      /* sin espacio: no pasa nada */
+    }
+  }
+
+  renderAll();
+  run();
+}
+
+function formatTimeControl(tc) {
+  if (tc.includes("/")) {
+    const days = Number(tc.split("/")[1]) / 86400;
+    return `${days} día${days === 1 ? "" : "s"} por jugada`;
+  }
+  const [base, inc] = tc.split("+").map(Number);
+  const m = base >= 60 ? `${base / 60} min` : `${base} s`;
+  return inc ? `${m} + ${inc} s` : m;
+}
+
+function formatLine(fen, sans) {
+  const parts = fen.split(" ");
+  let num = Number(parts[5]) || 1;
+  let white = parts[1] === "w";
+  let out = white ? "" : `${num}… `;
+  sans.forEach((s) => {
+    if (white) out += `${num}. `;
+    out += s + " ";
+    if (!white) num++;
+    white = !white;
+  });
+  return out.trim();
+}
+
+route();
