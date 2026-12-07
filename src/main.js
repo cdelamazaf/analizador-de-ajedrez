@@ -19,10 +19,11 @@ import {
 } from "./analysis.js";
 import { isSoundOn, playIllegal, playMove, setSound } from "./sounds.js";
 import { renderShareImage, shareImage } from "./share.js";
+import { evaluatePosition, findCached, readCache, reviewGame, writeCache } from "./review.js";
+import { PHASES, accuracyClass, aggregate, coachLines, gameRecord, gamePhases, phaseStats } from "./coach.js";
 
 const app = document.getElementById("app");
 const DEPTHS = { 12: "Rápido", 14: "Normal", 18: "Profundo" };
-const CACHE_VERSION = "v1";
 
 // ---------------------------------------------------------------------------
 // Utilidades
@@ -412,7 +413,10 @@ async function showPlayer(user, site = "chesscom") {
     </div>
     <div class="card games">
       <div class="games-head">
-        <h3>Partidas recientes</h3>
+        <div class="view-tabs">
+          <button class="vtab active" data-v="list">Partidas</button>
+          <button class="vtab" data-v="stats">📊 Estadísticas</button>
+        </div>
         <div class="filters">
           <button class="filter active" data-f="all">Todas</button>
           ${["rapid", "blitz", "bullet", "daily"]
@@ -424,6 +428,7 @@ async function showPlayer(user, site = "chesscom") {
         </div>
       </div>
       <div class="game-list" id="gameList"></div>
+      <div class="stats" id="statsView" hidden></div>
     </div>
   </section>`;
 
@@ -457,13 +462,275 @@ async function showPlayer(user, site = "chesscom") {
       })
       .join("");
   };
-  renderList("all");
+  let filter = "all";
+  let viewMode = "list";
+  const statsEl = app.querySelector("#statsView");
+  const stats = createStats({ site, me, games, el: statsEl, token, profile });
+  const render = () => {
+    listEl.hidden = viewMode !== "list";
+    statsEl.hidden = viewMode !== "stats";
+    if (viewMode === "list") renderList(filter);
+    else stats.render(filter);
+  };
+  render();
   app.querySelectorAll(".filter").forEach((b) =>
     b.addEventListener("click", () => {
       app.querySelectorAll(".filter").forEach((x) => x.classList.toggle("active", x === b));
-      renderList(b.dataset.f);
+      filter = b.dataset.f;
+      render();
     })
   );
+  app.querySelectorAll(".vtab").forEach((b) =>
+    b.addEventListener("click", () => {
+      app.querySelectorAll(".vtab").forEach((x) => x.classList.toggle("active", x === b));
+      viewMode = b.dataset.v;
+      render();
+    })
+  );
+  cleanup = () => stats.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// Estadisticas de varias partidas
+// ---------------------------------------------------------------------------
+const STATS_DEPTH = 12;
+const BATCH_SIZE = 10;
+
+function familyName(name) {
+  const m = name.match(/^(.*?\b(?:Opening|Defense|Defence|Game|Gambit|Attack|System|Variation))\b/);
+  return (m ? m[1] : name.split(" ").slice(0, 3).join(" ")).trim();
+}
+
+function pgnOpening(pgn) {
+  const h = {};
+  for (const m of pgn.matchAll(/^\[(\w+) "([^"]*)"\]/gm)) h[m[1]] = m[2];
+  const name = openingName(h);
+  return name && !/^(undefined|\?)$/i.test(name) ? familyName(name) : "";
+}
+
+function createStats({ site, me, games, el, token, profile }) {
+  const prefix = site === "lichess" ? "li" : "cc";
+  const records = new Map(); // id -> record | null (sin analizar)
+  let eng = null;
+  let batch = null; // { ids, idx, pct, cancelled }
+  let lastFilter = "all";
+
+  const myColor = (g) => (g.white.username.toLowerCase() === me ? "w" : "b");
+  const mySide = (g) => (myColor(g) === "w" ? g.white : g.black);
+  const resultOf = (g) => {
+    const r = mySide(g).result;
+    return r === "win" ? "win" : DRAWS.includes(r) ? "draw" : "loss";
+  };
+
+  function hasCache(g) {
+    const key = `${prefix}:${g.id}`;
+    return [18, 14, 12].some((d) => localStorage.getItem(`aa:v1:${key}:${d}`));
+  }
+
+  async function recordFor(g) {
+    if (records.has(g.id)) return records.get(g.id);
+    let rec = null;
+    if (hasCache(g)) {
+      try {
+        const game = gameFromPgn(g.pgn, { key: `${prefix}:${g.id}`, url: g.url });
+        if (findCached(game.key, game.history.length)) {
+          const rv = await reviewGame(game, null, STATS_DEPTH);
+          rec = { ...gameRecord(game, rv.results, rv.evals, gamePhases(game, rv.book), myColor(g)), id: g.id, endTime: g.endTime };
+        }
+      } catch {
+        rec = null;
+      }
+    }
+    records.set(g.id, rec);
+    return rec;
+  }
+
+  function chart(points, { min, max, fmt, cls }) {
+    if (points.length < 2) return `<p class="muted small">Hacen falta al menos 2 partidas para el gráfico.</p>`;
+    const W = 600, H = 140, P = 8;
+    const lo = min ?? Math.min(...points.map((p) => p.y));
+    const hi = max ?? Math.max(...points.map((p) => p.y));
+    const span = hi - lo || 1;
+    const x = (i) => P + (i / (points.length - 1)) * (W - 2 * P);
+    const y = (v) => H - P - ((v - lo) / span) * (H - 2 * P);
+    const path = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p.y).toFixed(1)}`).join(" ");
+    const dots = points
+      .map((p, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(p.y).toFixed(1)}" r="4" class="${cls}"><title>${esc(p.label)}: ${fmt(p.y)}</title></circle>`)
+      .join("");
+    return `<div class="chart"><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+        <path d="${path}" class="${cls}-line" fill="none" vector-effect="non-scaling-stroke"/>${dots}</svg>
+        <span class="chart-hi">${fmt(hi)}</span><span class="chart-lo">${fmt(lo)}</span></div>`;
+  }
+
+  async function render(filter = lastFilter) {
+    lastFilter = filter;
+    const list = games.filter((g) => filter === "all" || g.timeClass === filter);
+    if (!list.length) {
+      el.innerHTML = `<p class="empty">No hay partidas para calcular estadísticas.</p>`;
+      return;
+    }
+    const recs = [];
+    for (const g of list) {
+      const r = await recordFor(g);
+      if (token !== routeToken) return;
+      if (r) recs.push(r);
+    }
+    if (lastFilter !== filter) return;
+
+    // Resultados
+    const count = { win: 0, draw: 0, loss: 0 };
+    const byColor = { w: { win: 0, draw: 0, loss: 0 }, b: { win: 0, draw: 0, loss: 0 } };
+    for (const g of list) {
+      count[resultOf(g)]++;
+      byColor[myColor(g)][resultOf(g)]++;
+    }
+    const pct = (x, t) => (t ? Math.round((x / t) * 100) : 0);
+    const wdl = (c) => {
+      const t = c.win + c.draw + c.loss;
+      return `<div class="wdl-bar"><span class="win" style="flex:${c.win}"></span><span class="draw" style="flex:${c.draw}"></span><span class="loss" style="flex:${c.loss}"></span></div>
+        <div class="wdl-nums"><span class="win">${c.win} ganadas</span><span class="draw">${c.draw} tablas</span><span class="loss">${c.loss} perdidas</span><span class="muted">${pct(c.win + c.draw / 2, t)}% de puntos</span></div>`;
+    };
+
+    // Rating en el tiempo (ritmo con mas partidas si se ven todas)
+    let tcForChart = filter;
+    if (filter === "all") {
+      const byTc = {};
+      list.forEach((g) => (byTc[g.timeClass] = (byTc[g.timeClass] || 0) + 1));
+      tcForChart = Object.entries(byTc).sort((a, b) => b[1] - a[1])[0][0];
+    }
+    const ratingPts = list
+      .filter((g) => g.timeClass === tcForChart && mySide(g).rating)
+      .sort((a, b) => a.endTime - b.endTime)
+      .map((g) => ({ y: Number(mySide(g).rating), label: new Date(g.endTime * 1000).toLocaleDateString("es") }));
+
+    // Aperturas
+    const ops = new Map();
+    for (const g of list) {
+      const name = pgnOpening(g.pgn || "");
+      if (!name) continue;
+      const k = myColor(g) + "|" + name;
+      const o = ops.get(k) || { name, color: myColor(g), win: 0, draw: 0, loss: 0, n: 0 };
+      o[resultOf(g)]++;
+      o.n++;
+      ops.set(k, o);
+    }
+    const opRows = [...ops.values()]
+      .sort((a, b) => b.n - a.n)
+      .slice(0, 10)
+      .map((o) => {
+        const score = pct(o.win + o.draw / 2, o.n);
+        return `<div class="op-row"><span class="sq-color ${o.color}" title="Con ${o.color === "w" ? "blancas" : "negras"}"></span>
+          <span class="op-name">${esc(o.name)}</span><span class="op-n muted">${o.n}</span>
+          <span class="op-wdl"><span class="win">${o.win}</span>/<span class="draw">${o.draw}</span>/<span class="loss">${o.loss}</span></span>
+          <span class="op-score ${score >= 55 ? "good" : score <= 45 ? "bad" : ""}">${score}%</span></div>`;
+      })
+      .join("");
+
+    // Analisis con el motor
+    const agg = aggregate(recs);
+    const pending = list.filter((g) => !records.get(g.id) && g.pgn);
+    const accPts = recs
+      .filter((r) => r.accuracy != null)
+      .sort((a, b) => a.endTime - b.endTime)
+      .map((r) => ({ y: r.accuracy, label: new Date(r.endTime * 1000).toLocaleDateString("es") }));
+    const phaseBars = Object.keys(PHASES)
+      .filter((p) => agg.phaseAcc[p] != null)
+      .map((p) => {
+        const a = agg.phaseAcc[p];
+        const c = CLASSES[accuracyClass(a)].color;
+        return `<div class="pbar"><span class="pbar-label">${PHASES[p].label}</span><div class="pbar-track"><div style="width:${a}%;background:${c}"></div></div><b>${a.toFixed(0)}%</b></div>`;
+      })
+      .join("");
+    const batchHtml = batch
+      ? `<div class="batch"><div class="progress"><div class="progress-bar"><div style="width:${batch.pct}%"></div></div>
+          <span>Analizando partida ${Math.min(batch.idx + 1, batch.ids.length)} de ${batch.ids.length}…</span></div>
+          <button class="btn btn-ghost btn-small" id="batchStop">Detener</button></div>`
+      : pending.length
+        ? `<button class="btn btn-primary" id="batchGo">🔍 Analizar ${Math.min(BATCH_SIZE, pending.length)} partidas más</button>
+           <span class="muted small">Quedan ${pending.length} sin analizar. Se analizan en tu navegador (unos segundos por partida).</span>`
+        : `<span class="muted small">Todas las partidas de esta lista están analizadas.</span>`;
+
+    el.innerHTML = `
+      <div class="stats-grid">
+        <section class="st-card">
+          <h4>Resultados · ${list.length} partidas</h4>
+          ${wdl(count)}
+          <div class="st-sub"><span class="sq-color w"></span> Con blancas</div>${wdl(byColor.w)}
+          <div class="st-sub"><span class="sq-color b"></span> Con negras</div>${wdl(byColor.b)}
+        </section>
+        <section class="st-card">
+          <h4>Rating en ${TIME_CLASS[tcForChart]?.label.toLowerCase() || tcForChart}</h4>
+          ${chart(ratingPts, { fmt: (v) => Math.round(v), cls: "c-rating" })}
+        </section>
+        <section class="st-card wide">
+          <h4>Aperturas más jugadas</h4>
+          ${opRows ? `<div class="op-table"><div class="op-row op-head muted small"><span></span><span>Apertura</span><span>Partidas</span><span>G/T/P</span><span>Puntos</span></div>${opRows}</div>` : `<p class="muted small">Sin datos de aperturas.</p>`}
+        </section>
+        <section class="st-card wide">
+          <h4>Precisión y errores típicos <span class="muted small">· ${recs.length} de ${list.length} partidas analizadas</span></h4>
+          <div class="batch-row">${batchHtml}</div>
+          ${
+            recs.length
+              ? `<div class="acc-summary">
+                  <div><div class="acc-box w">${agg.accuracy?.toFixed(1) ?? "—"}</div><span class="muted small">Precisión media</span></div>
+                  <div><div class="acc-elo big">${agg.rating ? "≈ " + agg.rating : "—"}</div><span class="muted small">Rating estimado</span></div>
+                  <div><div class="acc-elo big">${(agg.counts.blunder / recs.length).toFixed(1)}</div><span class="muted small">Errores graves por partida</span></div>
+                </div>
+                ${chart(accPts, { min: 0, max: 100, fmt: (v) => v.toFixed(0) + "%", cls: "c-acc" })}
+                ${phaseBars ? `<div class="pbars"><div class="muted small">Precisión por fase</div>${phaseBars}</div>` : ""}
+                <ul class="tips">${agg.tips.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
+              : `<p class="muted small">Analiza algunas partidas para ver tu precisión a lo largo del tiempo, en qué fase fallas más y tus errores típicos.</p>`
+          }
+        </section>
+      </div>`;
+    el.querySelector("#batchGo")?.addEventListener("click", () => startBatch(pending.slice(0, BATCH_SIZE)));
+    el.querySelector("#batchStop")?.addEventListener("click", () => {
+      if (batch) batch.cancelled = true;
+      eng?.stop();
+    });
+  }
+
+  async function startBatch(list) {
+    if (batch) return;
+    eng ||= new Engine();
+    batch = { ids: list.map((g) => g.id), idx: 0, pct: 0, cancelled: false };
+    const b = batch;
+    render();
+    for (const g of list) {
+      if (b.cancelled || token !== routeToken) break;
+      try {
+        const game = gameFromPgn(g.pgn, { key: `${prefix}:${g.id}`, url: g.url });
+        let lastPaint = 0;
+        const rv = await reviewGame(game, eng, STATS_DEPTH, {
+          cancelled: () => b.cancelled || token !== routeToken,
+          onProgress: (i, n) => {
+            b.pct = Math.round(((b.idx + i / n) / b.ids.length) * 100);
+            const bar = el.querySelector(".batch .progress-bar div");
+            if (bar && Date.now() - lastPaint > 200) {
+              bar.style.width = b.pct + "%";
+              lastPaint = Date.now();
+            }
+          },
+        });
+        if (!rv) break;
+        records.delete(g.id);
+      } catch {
+        records.set(g.id, null);
+      }
+      b.idx++;
+      if (token === routeToken && !el.hidden) render();
+    }
+    batch = null;
+    if (token === routeToken) render();
+  }
+
+  return {
+    render,
+    destroy() {
+      if (batch) batch.cancelled = true;
+      eng?.destroy();
+    },
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -545,6 +812,9 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     showBest: false,
     previewBest: false,
     retry: null,
+    live: localStorage.getItem("aa:live") === "1",
+    vari: null,
+    lines: [],
     depth: Number(localStorage.getItem("aa:depth")) || 14,
     evals: new Array(n + 1),
     results: new Array(n),
@@ -578,6 +848,7 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
       <div class="panel-top">
         <div class="progress" id="progress"><div class="progress-bar"><div></div></div><span></span></div>
         <div class="feedback" id="feedback"></div>
+        <div class="live" id="live" hidden></div>
       </div>
       <div class="panel-body" id="panelBody">
         <div class="graph" id="graph"></div>
@@ -595,6 +866,7 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
         <button class="ctl" data-a="next" title="Siguiente (→)">▶</button>
         <button class="ctl" data-a="last" title="Final (Fin)">⏭</button>
         <button class="ctl" data-a="flip" title="Girar tablero (F)">⇅</button>
+        <button class="ctl" data-a="live" id="liveBtn" title="Motor en vivo: análisis continuo de la posición (L)">∞</button>
         <button class="ctl" data-a="sound" id="soundBtn" title="Sonido (S)">${isSoundOn() ? "🔊" : "🔇"}</button>
         <button class="btn btn-best" id="bestBtn" title="Mostrar la mejor jugada (B)">💡 Mejor jugada</button>
       </div>
@@ -634,8 +906,8 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
       return { fen: R.shown?.fen || game.fens[i], ev: st.evals[i], move: null, result: null, before: null, vari: false };
     }
     const v = st.vari;
-    if (v && v.moves.length) {
-      const j = v.moves.length - 1;
+    if (v && v.cur > 0) {
+      const j = v.cur - 1;
       return {
         fen: v.moves[j].after,
         ev: v.evals[j],
@@ -731,7 +1003,7 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     if (vw.vari) {
       const v = st.vari;
       html += `<div class="vari-bar"><div><span class="muted small">Explorando otra jugada</span>
-          <div class="vari-line">${esc(formatLine(game.fens[v.base], v.moves.map((m) => m.san)))}</div></div>
+          <div class="vari-line">${esc(formatLine(game.fens[v.base], v.moves.slice(0, v.cur).map((m) => m.san)))}</div></div>
           <button class="btn btn-ghost btn-small" id="variBack">↩ Volver a la partida</button></div>`;
     }
     if (!vw.move) {
@@ -854,7 +1126,26 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
       return r == null ? "—" : `≈ ${r}`;
     };
     const toRetry = retryList();
+    const phases = st.phases || [];
+    const coachFor = (c, you) =>
+      coachLines(game, st.results, st.evals, phases, c, you)
+        .map((l) => `<p>${esc(l.text)}${l.ply ? ` <button class="link-btn" data-ply="${l.ply}">Ver jugada</button>` : ""}</p>`)
+        .join("");
+    const coachHtml = myColor
+      ? coachFor(myColor, true)
+      : `<p class="coach-who">${esc(game.white.name)}</p>${coachFor("w", false)}<p class="coach-who">${esc(game.black.name)}</p>${coachFor("b", false)}`;
+    const ps = phaseStats(st.results, phases);
+    const phaseCell = (x) => {
+      if (x.accuracy == null) return `<span class="ph-acc muted">—</span>`;
+      const cls = accuracyClass(x.accuracy);
+      return `<span class="ph-acc" title="${x.moves} jugadas · ${x.errors} errores">${icon(cls, "sm")}${x.accuracy.toFixed(0)}</span>`;
+    };
+    const phaseRows = Object.keys(PHASES)
+      .filter((p) => ps.w[p].moves || ps.b[p].moves)
+      .map((p) => `<div class="ph-row">${phaseCell(ps.w[p])}<span class="ph-label">${PHASES[p].label}</span>${phaseCell(ps.b[p])}</div>`)
+      .join("");
     el.innerHTML = `
+      <div class="coach"><div class="coach-ava">🎓</div><div class="coach-text">${coachHtml}</div></div>
       ${
         toRetry.length
           ? `<button class="btn btn-primary retry-start" id="retryStart">🔁 Reintentar ${myColor ? "tus errores" : "los errores"} (${toRetry.length})</button>`
@@ -869,8 +1160,10 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
         <div class="acc-label small" title="Nivel aproximado al que se jugó esta partida, según la precisión">Rating estimado</div>
         <div class="acc-elo">${elo(s.b.accuracy)}</div>
       </div>
+      ${phaseRows ? `<div class="ph-table"><div class="ph-title muted small">Precisión por fase</div>${phaseRows}</div>` : ""}
       <div class="sum-table">${rows}</div>`;
     el.querySelector("#retryStart")?.addEventListener("click", startRetry);
+    el.querySelectorAll("[data-ply]").forEach((b) => b.addEventListener("click", () => go(Number(b.dataset.ply))));
   }
 
   function renderMoves() {
@@ -883,10 +1176,37 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
       const r = st.results[i];
       return `<button class="mv ${st.ply === i + 1 ? "active" : ""}" data-ply="${i + 1}">${r ? icon(r.cls, "sm") : ""}<span>${esc(game.history[i].san)}</span></button>`;
     };
+    // Variantes guardadas que salen de la posicion `ply`
+    const linesAt = (ply) =>
+      st.lines
+        .map((v, k) => [v, k])
+        .filter(([v]) => v.base === ply)
+        .map(([v, k]) => {
+          const parts = v.fen0Parts || (v.fen0Parts = game.fens[v.base].split(" "));
+          let num = Number(parts[5]) || 1;
+          let white = parts[1] === "w";
+          let out = "";
+          v.moves.forEach((m, j) => {
+            const label = white ? `${num}. ` : j === 0 ? `${num}… ` : "";
+            const r = v.results[j];
+            const on = st.vari === v && v.cur === j + 1;
+            out += `<button class="lv ${on ? "active" : ""}" data-line="${k}" data-cur="${j + 1}">${label}${r ? icon(r.cls, "xs") : ""}${esc(m.san)}</button>`;
+            if (!white) num++;
+            white = !white;
+          });
+          return `<div class="mv-line ${st.vari === v ? "current" : ""}"><span class="lv-branch">↳</span><div class="lv-moves">${out}</div>
+            <button class="lv-del" data-del="${k}" title="Borrar esta variante">✕</button></div>`;
+        })
+        .join("");
+    // Cada variante va bajo la fila de la jugada que reemplaza (base = indice de esa jugada)
+    const shown = new Set();
+    const linesFor = (ply) => (shown.has(ply) ? "" : (shown.add(ply), linesAt(ply)));
     for (let row = 0; row * 2 - start < n; row++) {
       const wi = row * 2 - start;
       html += `<div class="mv-row"><span class="mv-num">${startNum + row}.</span>${cell(wi)}${cell(wi + 1)}</div>`;
+      html += linesFor(wi) + linesFor(wi + 1);
     }
+    html += linesFor(n);
     el.innerHTML = html;
     const active = el.querySelector(".mv.active");
     if (active) {
@@ -907,6 +1227,87 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     renderSummary();
     renderMoves();
     $("#bestBtn").classList.toggle("on", st.showBest);
+    updateLive();
+  }
+
+  // ---------- motor en vivo ----------
+  let liveEngine = null;
+  const live = { want: null, running: null, lines: null, depth: 0 };
+
+  function updateLive() {
+    const btn = $("#liveBtn");
+    btn.classList.toggle("on", st.live);
+    const el = $("#live");
+    if (!st.live || st.retry) {
+      el.hidden = true;
+      if (live.running) liveEngine?.stop();
+      live.want = null;
+      return;
+    }
+    el.hidden = false;
+    const fen = view().fen;
+    if (fen === live.want) return;
+    live.want = fen;
+    live.lines = null;
+    renderLive();
+    if (live.running) liveEngine.stop();
+    else liveLoop();
+  }
+
+  async function liveLoop() {
+    liveEngine ||= new Engine();
+    while (st.live && live.want && live.running !== live.want) {
+      const fen = live.want;
+      live.running = fen;
+      if (terminalEval(new Chess(fen))) {
+        live.lines = [];
+        renderLive();
+        break;
+      }
+      await liveEngine.analyze(fen, {
+        depth: 30,
+        multipv: 3,
+        onUpdate: (ls) => {
+          // Si la posicion cambio (el "stop" pudo llegar antes de empezar), se corta aqui
+          if (live.want !== fen) return liveEngine.stop();
+          live.lines = ls;
+          renderLive();
+        },
+      });
+      if (live.want === fen) break; // termino de pensar (profundidad maxima)
+    }
+    live.running = null;
+  }
+
+  function renderLive() {
+    const el = $("#live");
+    const fen = live.want;
+    if (!fen) return;
+    if (live.lines && !live.lines.length) {
+      el.innerHTML = `<div class="live-head"><b>∞ Motor en vivo</b><span class="muted small">Fin de la partida</span></div>`;
+      return;
+    }
+    if (!live.lines) {
+      el.innerHTML = `<div class="live-head"><b>∞ Motor en vivo</b><span class="muted small">Pensando…</span></div>`;
+      return;
+    }
+    const depth = Math.max(...live.lines.map((l) => l.depth || 0));
+    el.innerHTML = `<div class="live-head"><b>∞ Motor en vivo</b><span class="muted small">Profundidad ${depth}</span></div>
+      ${live.lines
+        .map((l, k) => {
+          const ev = { cp: l.cp, mate: l.mate };
+          const san = pvToSan(fen, l.pv, 8);
+          return `<button class="live-line" data-k="${k}" title="Jugar ${esc(san[0] || "")}">
+            <span class="eval-chip ${whiteWinPct(ev) >= 50 ? "w" : "b"}">${formatEval(ev)}</span>
+            <span class="live-pv">${esc(formatLine(fen, san))}</span></button>`;
+        })
+        .join("")}`;
+  }
+
+  function toggleLive() {
+    st.live = !st.live;
+    localStorage.setItem("aa:live", st.live ? "1" : "0");
+    updateLive();
   }
 
   // ---------- navegacion ----------
@@ -927,14 +1328,100 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
 
   function back() {
     const v = st.vari;
-    if (!v) return go(st.ply - 1);
-    v.moves.pop();
-    v.evals.length = v.moves.length;
-    v.results.length = v.moves.length;
-    if (!v.moves.length) st.vari = null;
+    if (st.retry || !v) return go(st.ply - 1);
+    v.cur--;
+    if (v.cur <= 0) st.vari = null;
     playMove({ san: "", flags: "n" });
     renderAll();
   }
+
+  function forward() {
+    const v = st.vari;
+    if (st.retry || !v) return go(st.ply + 1);
+    if (v.cur >= v.moves.length) return;
+    v.cur++;
+    playMove(v.moves[v.cur - 1]);
+    renderAll(true);
+  }
+
+  /** Abre una linea guardada en la jugada `cur` (1..moves.length). */
+  function openLine(v, cur) {
+    st.retry = null;
+    st.previewBest = false;
+    st.ply = v.base;
+    st.vari = v;
+    v.cur = Math.max(1, Math.min(cur, v.moves.length));
+    renderAll();
+    ensureLineEvaluated(v);
+  }
+
+  function deleteLine(v) {
+    st.lines = st.lines.filter((x) => x !== v);
+    if (st.vari === v) st.vari = null;
+    saveLines();
+    renderAll();
+  }
+
+  // ---------- lineas guardadas (arbol de variantes) ----------
+  const linesKey = `aa:lines:${game.key}`;
+  function saveLines() {
+    try {
+      const data = st.lines.map((v) => ({
+        base: v.base,
+        ucis: v.moves.map((m) => m.from + m.to + (m.promotion || "")),
+        evals: v.evals,
+        baseEval: st.evals[v.base] || v.baseEval || null,
+      }));
+      if (data.length) localStorage.setItem(linesKey, JSON.stringify(data));
+      else localStorage.removeItem(linesKey);
+    } catch {
+      /* sin espacio */
+    }
+  }
+
+  function loadLines() {
+    let data = [];
+    try {
+      data = JSON.parse(localStorage.getItem(linesKey) || "[]");
+    } catch {
+      /* ignorar */
+    }
+    return data
+      .map((d) => {
+        if (!(d.base >= 0 && d.base <= n)) return null;
+        const c = new Chess(game.fens[d.base]);
+        const moves = [];
+        for (const u of d.ucis || []) {
+          try {
+            moves.push(c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }));
+          } catch {
+            break;
+          }
+        }
+        if (!moves.length) return null;
+        const v = { base: d.base, moves, evals: (d.evals || []).slice(0, moves.length), results: [], baseEval: d.baseEval, cur: 0 };
+        classifyLine(v);
+        return v;
+      })
+      .filter(Boolean);
+  }
+
+  function classifyLine(v) {
+    for (let j = 0; j < v.moves.length; j++) {
+      const before = j ? v.evals[j - 1] : st.evals[v.base] || v.baseEval;
+      if (!before || !v.evals[j]) break;
+      const prev = j ? v.results[j - 1] : st.results[v.base - 1] || null;
+      v.results[j] = classifyMove(v.moves[j], before, v.evals[j], prev, false);
+    }
+  }
+
+  function ensureLineEvaluated(v) {
+    v.moves.forEach((m, j) => {
+      if (!v.evals[j]) evaluateVariation(v, j);
+    });
+  }
+
+  const sameMove = (a, b) => a && b && a.from === b.from && a.to === b.to && (a.promotion || "") === (b.promotion || "");
 
   // ---------- explorar: mover piezas en el tablero ----------
   let exploreEngine = null;
@@ -963,33 +1450,54 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
       playIllegal();
       return;
     }
-    if (!st.vari) {
-      // Si es la misma jugada de la partida, simplemente avanzamos.
-      const next = game.history[st.ply];
-      if (next && next.from === from && next.to === to) return go(st.ply + 1);
-      st.vari = { base: st.ply, moves: [], evals: [], results: [], baseEval: null };
-      st.previewBest = false;
+    st.previewBest = false;
+    let v = st.vari;
+    const prefix = v ? v.moves.slice(0, v.cur) : [];
+    const base = v ? v.base : st.ply;
+    if (!v && sameMove(game.history[st.ply], m)) return go(st.ply + 1); // la misma jugada de la partida
+    if (v && sameMove(v.moves[v.cur], m)) {
+      v.cur++; // la linea ya sigue con esta jugada
+    } else if (v && v.cur === v.moves.length) {
+      v.moves.push(m); // alargar la linea actual
+      v.cur++;
+    } else {
+      // Nueva rama: si ya existe una linea con este mismo comienzo, se reutiliza
+      const all = [...prefix, m];
+      const existing = st.lines.find((x) => x.base === base && x.moves.length >= all.length && all.every((mv, k) => sameMove(x.moves[k], mv)));
+      if (existing) {
+        v = existing;
+        v.cur = all.length;
+      } else {
+        const k = prefix.length;
+        v = {
+          base,
+          moves: all,
+          evals: v ? v.evals.slice(0, k) : [],
+          results: v ? v.results.slice(0, k) : [],
+          baseEval: v?.baseEval || null,
+          cur: all.length,
+        };
+        st.lines.push(v);
+      }
+      st.vari = v;
     }
-    const v = st.vari;
-    v.moves.push(m);
     playMove(m);
+    saveLines();
     renderAll(true);
-    evaluateVariation(v, v.moves.length - 1);
+    ensureLineEvaluated(v);
   }
 
   async function evaluateVariation(v, j) {
     const m = v.moves[j];
     try {
       if (j === 0 && !st.evals[v.base] && !v.baseEval) v.baseEval = await evalFen(game.fens[v.base]);
+      if (v.evals[j]) return;
       const ev = await evalFen(m.after);
-      if (st.vari !== v || v.moves[j] !== m) return;
+      if (v.moves[j] !== m || !st.lines.includes(v)) return;
       v.evals[j] = ev;
-      const before = j ? v.evals[j - 1] : st.evals[v.base] || v.baseEval;
-      if (before) {
-        const prev = j ? v.results[j - 1] : st.results[v.base - 1] || null;
-        v.results[j] = classifyMove(m, before, ev, prev, false);
-      }
-      renderAll();
+      classifyLine(v);
+      saveLines();
+      if (st.vari === v || !st.retry) renderAll();
     } catch {
       /* la variante se descarto */
     }
@@ -1221,14 +1729,20 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     const a = e.target.closest("[data-a]")?.dataset.a;
     if (a === "first") go(0);
     if (a === "prev") back();
-    if (a === "next") go(st.ply + 1);
+    if (a === "next") forward();
     if (a === "last") go(n);
     if (a === "sound") toggleSound();
+    if (a === "live") toggleLive();
     if (a === "flip") {
       st.flipped = !st.flipped;
       board.setFlipped(st.flipped);
       renderAll();
     }
+  });
+  $("#live").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-k]");
+    const l = b && live.lines?.[Number(b.dataset.k)];
+    if (l?.move && !st.retry) playUserMove(l.move.slice(0, 2), l.move.slice(2, 4));
   });
   $("#bestBtn").addEventListener("click", () => {
     st.showBest = !st.showBest;
@@ -1236,6 +1750,10 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     renderAll();
   });
   $("#moves").addEventListener("click", (e) => {
+    const del = e.target.closest("[data-del]");
+    if (del) return deleteLine(st.lines[Number(del.dataset.del)]);
+    const lv = e.target.closest("[data-line]");
+    if (lv) return openLine(st.lines[Number(lv.dataset.line)], Number(lv.dataset.cur));
     const b = e.target.closest("[data-ply]");
     if (b) go(Number(b.dataset.ply));
   });
@@ -1255,7 +1773,8 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     if (e.target.matches("input, textarea, select")) return;
     if (e.key === "ArrowLeft") back();
     else if (e.key === "s" || e.key === "S") toggleSound();
-    else if (e.key === "ArrowRight") go(st.ply + 1);
+    else if (e.key === "l" || e.key === "L") toggleLive();
+    else if (e.key === "ArrowRight") forward();
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(n);
     else if (e.key === "f" || e.key === "F") {
@@ -1275,6 +1794,7 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     document.removeEventListener("keydown", onKey);
     engine?.stop();
     exploreEngine?.destroy();
+    liveEngine?.destroy();
   };
 
   async function run() {
@@ -1286,41 +1806,19 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     st.summary = null;
     renderAll();
 
-    const cacheKey = `aa:${CACHE_VERSION}:${game.key}:${st.depth}`;
-    let cached = null;
-    try {
-      cached = JSON.parse(localStorage.getItem(cacheKey) || "null");
-    } catch {
-      /* cache corrupta */
-    }
+    const cached = readCache(game.key, st.depth);
     const eng = getEngine();
     const book = bookFlags(game.history, await loadBook());
     if (my !== runId || token !== routeToken) return;
+    st.phases = gamePhases(game, book);
 
     for (let i = 0; i <= n; i++) {
       if (my !== runId || token !== routeToken) return;
       if (cached?.[i]) st.evals[i] = cached[i];
       else {
-        const chess = new Chess(game.fens[i]);
-        const term = terminalEval(chess);
-        if (term) st.evals[i] = term;
-        else {
-          let lines;
-          try {
-            lines = await eng.analyze(game.fens[i], { depth: st.depth, multipv: 2 });
-          } catch {
-            lines = [];
-          }
-          if (my !== runId || token !== routeToken) return;
-          const top = lines[0] || {};
-          st.evals[i] = {
-            cp: top.cp ?? 0,
-            mate: top.mate ?? null,
-            best: top.move,
-            pv: (top.pv || []).slice(0, 8),
-            lines: lines.map((l) => ({ move: l.move, cp: l.cp, mate: l.mate })),
-          };
-        }
+        const ev = await evaluatePosition(eng, game.fens[i], st.depth);
+        if (my !== runId || token !== routeToken) return;
+        st.evals[i] = ev;
       }
       if (i >= 1) {
         st.results[i - 1] = classifyMove(game.history[i - 1], st.evals[i - 1], st.evals[i], st.results[i - 2] || null, book[i - 1]);
@@ -1334,13 +1832,10 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     }
     st.summary = summarize(st.results, st.evals);
     renderAll();
-    try {
-      localStorage.setItem(cacheKey, JSON.stringify(st.evals));
-    } catch {
-      /* sin espacio: no pasa nada */
-    }
+    writeCache(game.key, st.depth, st.evals);
   }
 
+  st.lines = loadLines();
   renderAll();
   run();
 }

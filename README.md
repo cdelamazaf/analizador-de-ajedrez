@@ -10,11 +10,15 @@ Analiza tus partidas de **Chess.com** y **Lichess** jugada por jugada con **Stoc
 - Botón **💡 Mejor jugada**: muestra con una flecha la mejor jugada en la posición actual, sea tuya o de tu rival, con la línea principal.
 - Botón **Ver la mejor** en cada jugada mala para ver qué había que jugar.
 - **Precisión** de cada jugador, resumen de jugadas y gráfico de evaluación clicable.
-- **Explorar**: arrastra (o toca) una pieza para probar otra jugada; el motor la evalúa y la clasifica al momento.
+- **Explorar**: arrastra (o toca) una pieza para probar otra jugada; el motor la evalúa y la clasifica al momento. Las variantes se guardan en el navegador y aparecen como ramas en la lista de jugadas (se pueden abrir, alargar, ramificar y borrar).
+- **Motor en vivo** (botón ∞ o tecla L): análisis continuo de la posición con las 3 mejores líneas; al tocar una línea se juega su primera jugada.
+- **Reintentar tus errores**: practica las posiciones donde fallaste hasta encontrar la mejor jugada, con pista y solución.
+- **Resumen del entrenador**: una frase sobre cómo jugaste cada fase, el momento clave de la partida y la precisión por fase (apertura, medio juego y final).
+- **Estadísticas** en la página del jugador: resultados por color, rating en el tiempo, aperturas más jugadas y, analizando varias partidas de una vez, precisión en el tiempo, precisión por fase y errores típicos (por ejemplo, si fallas más con poco tiempo en el reloj).
 - **Sonidos** al mover, capturar y dar jaque (se apagan con 🔊 o la tecla S).
 - **Rating estimado** de cada jugador en la partida, según su precisión (aproximado).
 - **Compartir** una imagen de cualquier jugada con su clasificación (WhatsApp, Instagram o descarga).
-- Relojes de la partida, atajos de teclado (← → Inicio Fin, F para girar, B para mejor jugada, S para sonido).
+- Relojes de la partida, atajos de teclado (← → Inicio Fin, F para girar, B para mejor jugada, S para sonido, L para el motor en vivo).
 - Los análisis se guardan en el navegador, así que volver a abrir una partida es instantáneo.
 
 ## Cómo funciona
