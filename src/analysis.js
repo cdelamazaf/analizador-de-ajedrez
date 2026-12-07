@@ -299,6 +299,28 @@ export function summarize(results, evals = []) {
   return out;
 }
 
+// Puntos (precision -> rating) para estimar el nivel de juego de una partida.
+// Calibrado a ojo con partidas reales analizadas aqui (no es la formula de Chess.com).
+const RATING_CURVE = [
+  [0, 100], [40, 300], [50, 550], [60, 750], [70, 950], [78, 1200],
+  [84, 1500], [88, 1800], [91, 2200], [94, 2700], [97, 3100], [100, 3300],
+];
+
+/** Rating aproximado al que se jugo la partida, segun la precision. */
+export function estimateRating(accuracy) {
+  if (accuracy == null) return null;
+  const a = Math.max(0, Math.min(100, accuracy));
+  for (let i = 1; i < RATING_CURVE.length; i++) {
+    const [x1, y1] = RATING_CURVE[i];
+    if (a <= x1) {
+      const [x0, y0] = RATING_CURVE[i - 1];
+      const r = y0 + ((a - x0) / (x1 - x0)) * (y1 - y0);
+      return Math.round(r / 50) * 50;
+    }
+  }
+  return 3300;
+}
+
 function stdDev(xs) {
   const m = xs.reduce((s, x) => s + x, 0) / xs.length;
   return Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / xs.length);

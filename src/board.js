@@ -33,6 +33,7 @@ export class Board {
     this.el.innerHTML = `
       <div class="board-squares"></div>
       <div class="board-highlights"></div>
+      <div class="board-hints"></div>
       <div class="board-pieces"></div>
       <svg class="board-arrows" viewBox="0 0 8 8"></svg>
       <div class="board-badges"></div>`;
@@ -41,8 +42,96 @@ export class Board {
     this.piecesEl = el.querySelector(".board-pieces");
     this.arrowsEl = el.querySelector(".board-arrows");
     this.badgesEl = el.querySelector(".board-badges");
+    this.hintsEl = el.querySelector(".board-hints");
     this.flipped = false;
+    this.interactive = null;
+    this.selected = null;
     this.drawSquares();
+  }
+
+  /**
+   * Permite mover piezas arrastrando o con dos clics.
+   * @param {{canMove:(sq:string)=>boolean, targets:(sq:string)=>string[], onMove:(from:string,to:string)=>void}|null} opts
+   */
+  setInteractive(opts) {
+    this.interactive = opts;
+    if (opts && !this._bound) {
+      this._bound = true;
+      this.el.addEventListener("pointerdown", (e) => this._down(e));
+      this.el.addEventListener("contextmenu", (e) => e.preventDefault());
+    }
+  }
+
+  squareAt(clientX, clientY) {
+    const r = this.el.getBoundingClientRect();
+    const x = Math.floor(((clientX - r.left) / r.width) * 8);
+    const y = Math.floor(((clientY - r.top) / r.height) * 8);
+    if (x < 0 || x > 7 || y < 0 || y > 7) return null;
+    return this.flipped ? FILES[7 - x] + (y + 1) : FILES[x] + (8 - y);
+  }
+
+  _select(sq) {
+    this.selected = sq;
+    if (!sq) {
+      this.hintsEl.innerHTML = "";
+      return;
+    }
+    const occupied = new Set(parseFen(this.last.fen).map((p) => p.sq));
+    this.hintsEl.innerHTML =
+      this.cell(sq, `<div class="sel"></div>`) +
+      this.interactive
+        .targets(sq)
+        .map((t) => this.cell(t, `<div class="${occupied.has(t) ? "ring" : "dot"}"></div>`))
+        .join("");
+  }
+
+  _down(e) {
+    if (!this.interactive || e.button > 0) return;
+    const sq = this.squareAt(e.clientX, e.clientY);
+    if (!sq) return;
+
+    // Segundo clic sobre una casilla destino
+    if (this.selected && this.selected !== sq && this.interactive.targets(this.selected).includes(sq)) {
+      const from = this.selected;
+      this._select(null);
+      this.interactive.onMove(from, sq);
+      return;
+    }
+    if (!this.interactive.canMove(sq)) {
+      this._select(null);
+      return;
+    }
+    e.preventDefault();
+    const wasSelected = this.selected === sq;
+    this._select(sq);
+
+    const piece = this.piecesEl.querySelector(`[data-sq="${sq}"]`);
+    if (!piece) return;
+    const rect = this.el.getBoundingClientRect();
+    const size = rect.width / 8;
+    piece.classList.add("dragging");
+    const follow = (ev) => {
+      const x = ev.clientX - rect.left - size / 2;
+      const y = ev.clientY - rect.top - size / 2;
+      piece.style.transform = `translate(${x}px, ${y}px)`;
+    };
+    follow(e);
+
+    const up = (ev) => {
+      window.removeEventListener("pointermove", follow);
+      window.removeEventListener("pointerup", up);
+      piece.classList.remove("dragging");
+      piece.style.transform = this.translate(sq);
+      const to = this.squareAt(ev.clientX, ev.clientY);
+      if (to && to !== sq && this.interactive?.targets(sq).includes(to)) {
+        this._select(null);
+        this.interactive.onMove(sq, to);
+      } else if (to === sq && wasSelected) {
+        this._select(null); // clic sobre la pieza ya elegida: deseleccionar
+      }
+    };
+    window.addEventListener("pointermove", follow);
+    window.addEventListener("pointerup", up);
   }
 
   setFlipped(flipped) {
@@ -78,6 +167,8 @@ export class Board {
    */
   set(o) {
     this.last = o;
+    this.selected = null;
+    this.hintsEl.innerHTML = "";
     const { fen, lastMove, badge, arrows = [], animate } = o;
 
     // Resaltado de la ultima jugada

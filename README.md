@@ -1,15 +1,20 @@
 # Analizador de Ajedrez
 
-Analiza tus partidas de **Chess.com** jugada por jugada con **Stockfish**, directamente en el navegador.
+Analiza tus partidas de **Chess.com** y **Lichess** jugada por jugada con **Stockfish**, directamente en el navegador.
 
 - Busca cualquier usuario de Chess.com y elige una de sus partidas recientes, con filtros por Rápidas, Blitz, Bala y Diarias (hasta 30 de cada ritmo de los últimos 6 meses, desde la API pública de Chess.com).
-- También acepta el enlace de una partida (`chess.com/game/live/...`) o un PGN pegado.
+- También busca usuarios de **Lichess** (API pública de Lichess).
+- Acepta el enlace de una partida de Chess.com o Lichess, o un PGN pegado.
 - **Barra de evaluación** que se mueve en cada jugada.
 - **Jugadas clasificadas**: Brillante, Genial, Libro, Mejor, Excelente, Buena, Imprecisión, Error, Omisión y Error grave.
 - Botón **💡 Mejor jugada**: muestra con una flecha la mejor jugada en la posición actual, sea tuya o de tu rival, con la línea principal.
 - Botón **Ver la mejor** en cada jugada mala para ver qué había que jugar.
 - **Precisión** de cada jugador, resumen de jugadas y gráfico de evaluación clicable.
-- Relojes de la partida, atajos de teclado (← → Inicio Fin, F para girar, B para mejor jugada).
+- **Explorar**: arrastra (o toca) una pieza para probar otra jugada; el motor la evalúa y la clasifica al momento.
+- **Sonidos** al mover, capturar y dar jaque (se apagan con 🔊 o la tecla S).
+- **Rating estimado** de cada jugador en la partida, según su precisión (aproximado).
+- **Compartir** una imagen de cualquier jugada con su clasificación (WhatsApp, Instagram o descarga).
+- Relojes de la partida, atajos de teclado (← → Inicio Fin, F para girar, B para mejor jugada, S para sonido).
 - Los análisis se guardan en el navegador, así que volver a abrir una partida es instantáneo.
 
 ## Cómo funciona
@@ -18,7 +23,7 @@ Analiza tus partidas de **Chess.com** jugada por jugada con **Stockfish**, direc
 |---|---|
 | Interfaz (Vite + JavaScript) | Navegador |
 | Stockfish 19 lite (WASM, un hilo) | Navegador, en un Web Worker |
-| `/api/player`, `/api/game` (proxy a Chess.com) | Funciones serverless de Vercel |
+| `/api/player`, `/api/game` (Chess.com) y `/api/lichess` (Lichess) | Funciones serverless de Vercel |
 
 Como el motor corre en el navegador de cada visitante, el servidor no hace trabajo pesado y entra en el plan gratuito de Vercel.
 

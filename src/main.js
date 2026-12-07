@@ -12,10 +12,13 @@ import {
   summarize,
   loadBook,
   bookFlags,
+  estimateRating,
   terminalEval,
   uciToSan,
   whiteWinPct,
 } from "./analysis.js";
+import { isSoundOn, playIllegal, playMove, setSound } from "./sounds.js";
+import { renderShareImage, shareImage } from "./share.js";
 
 const app = document.getElementById("app");
 const DEPTHS = { 12: "Rápido", 14: "Normal", 18: "Profundo" };
@@ -63,11 +66,14 @@ const TIME_CLASS = {
   daily: { label: "Diarias", icon: "☀" },
 };
 
-const DRAWS = ["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient"];
+const DRAWS = ["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient", "draw"];
 
 function translateTermination(t) {
-  if (!t) return "";
+  if (!t || t === "Normal") return "";
   return t
+    .replace(/^Time forfeit$/, "Por tiempo")
+    .replace(/^Abandoned$/, "Partida abandonada")
+    .replace(/^Rules infraction$/, "Infracción de reglas")
     .replace(/ won by checkmate/, " ganó por jaque mate")
     .replace(/ won by resignation/, " ganó por abandono")
     .replace(/ won on time/, " ganó por tiempo")
@@ -80,22 +86,33 @@ function translateTermination(t) {
     .replace(/Game drawn by 50-move rule/, "Tablas por la regla de 50 jugadas");
 }
 
+/** Usuarios buscados hace poco: [{name, site}] (versiones viejas guardaban solo el nombre). */
 function recentUsers() {
   try {
-    return JSON.parse(localStorage.getItem("aa:recent") || "[]");
+    return JSON.parse(localStorage.getItem("aa:recent") || "[]").map((u) =>
+      typeof u === "string" ? { name: u, site: "chesscom" } : u
+    );
   } catch {
     return [];
   }
 }
 
-function rememberUser(name) {
-  const list = [name, ...recentUsers().filter((u) => u.toLowerCase() !== name.toLowerCase())].slice(0, 6);
+function rememberUser(name, site) {
+  const same = (u) => u.site === site && u.name.toLowerCase() === name.toLowerCase();
+  const list = [{ name, site }, ...recentUsers().filter((u) => !same(u))].slice(0, 6);
   localStorage.setItem("aa:recent", JSON.stringify(list));
 }
 
 const CHESSCOM_GAME_RE = /chess\.com\/(?:analysis\/)?(?:game\/)?(live|daily)(?:\/game)?\/(\d+)/i;
+const LICHESS_USER_RE = /lichess\.org\/@\/([A-Za-z0-9_-]{2,30})/i;
+const LICHESS_GAME_RE = /lichess\.org\/([A-Za-z0-9]{8})(?:[A-Za-z0-9]{4})?(?:[/?#]|$)/;
 
-function handleSourceInput(text) {
+const SITES = {
+  chesscom: { name: "Chess.com", prefix: "u", api: (u) => `/api/player?user=${encodeURIComponent(u)}` },
+  lichess: { name: "Lichess", prefix: "l", api: (u) => `/api/lichess?user=${encodeURIComponent(u)}` },
+};
+
+function handleSourceInput(text, site = "chesscom") {
   const t = text.trim();
   if (!t) return;
   const m = t.match(CHESSCOM_GAME_RE);
@@ -103,8 +120,18 @@ function handleSourceInput(text) {
     location.hash = `#/g/${m[1].toLowerCase()}/${m[2]}`;
     return;
   }
+  const lu = t.match(LICHESS_USER_RE);
+  if (lu) {
+    location.hash = `#/l/${encodeURIComponent(lu[1])}`;
+    return;
+  }
+  const lg = t.match(LICHESS_GAME_RE);
+  if (lg) {
+    location.hash = `#/lg/${lg[1]}`;
+    return;
+  }
   if (/^[A-Za-z0-9_-]{2,30}$/.test(t)) {
-    location.hash = `#/u/${encodeURIComponent(t)}`;
+    location.hash = `#/${SITES[site].prefix}/${encodeURIComponent(t)}`;
     return;
   }
   sessionStorage.setItem("aa:pgn", t);
@@ -116,10 +143,10 @@ function handleSourceInput(text) {
 // Datos de Chess.com
 // ---------------------------------------------------------------------------
 const playerCache = new Map();
-async function loadPlayer(user) {
-  const key = user.toLowerCase();
+async function loadPlayer(user, site = "chesscom") {
+  const key = `${site}:${user.toLowerCase()}`;
   if (!playerCache.has(key)) {
-    const p = api(`/api/player?user=${encodeURIComponent(key)}`);
+    const p = api(SITES[site].api(user.toLowerCase()));
     playerCache.set(key, p);
     p.catch(() => playerCache.delete(key));
   }
@@ -218,9 +245,11 @@ function route() {
     .split("/")
     .filter(Boolean)
     .map(decodeURIComponent);
-  if (parts[0] === "u" && parts[1] && parts[2]) return showGameFromPlayer(parts[1], parts[2]);
-  if (parts[0] === "u" && parts[1]) return showPlayer(parts[1]);
+  const site = parts[0] === "l" ? "lichess" : "chesscom";
+  if ((parts[0] === "u" || parts[0] === "l") && parts[1] && parts[2]) return showGameFromPlayer(parts[1], parts[2], site);
+  if ((parts[0] === "u" || parts[0] === "l") && parts[1]) return showPlayer(parts[1], site);
   if (parts[0] === "g" && parts[1] && parts[2]) return showGameFromLink(parts[1], parts[2]);
+  if (parts[0] === "lg" && parts[1]) return showLichessGame(parts[1]);
   if (parts[0] === "pgn") return showPgn();
   return showHome();
 }
@@ -234,6 +263,15 @@ document.getElementById("topSearch").addEventListener("submit", (e) => {
   input.value = "";
   input.blur();
 });
+
+function toast(text) {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = text;
+  document.body.appendChild(t);
+  setTimeout(() => t.classList.add("out"), 2200);
+  setTimeout(() => t.remove(), 2600);
+}
 
 function showLoading(text) {
   app.innerHTML = `<div class="center-state"><div class="spinner"></div><p>${esc(text)}</p></div>`;
@@ -256,24 +294,35 @@ function showHome() {
     <div class="hero-board-wrap"><div id="heroBoard"></div></div>
     <div class="hero-text">
       <h1>Analiza tus partidas<br/>como un <span class="accent">gran maestro</span></h1>
-      <p class="lead">Escribe tu usuario de Chess.com, elige una partida y descubre tus jugadas brillantes,
+      <p class="lead">Escribe tu usuario de Chess.com o Lichess, elige una partida y descubre tus jugadas brillantes,
       tus errores y la mejor jugada en cada posición. Todo gratis y en tu navegador.</p>
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="user">Usuario</button>
         <button class="tab" data-tab="pgn">Enlace o PGN</button>
       </div>
-      <form id="userForm" class="search-big" autocomplete="off">
-        <input name="user" placeholder="Tu usuario de Chess.com" required autofocus />
-        <button class="btn btn-primary btn-lg">Buscar partidas</button>
+      <form id="userForm" class="user-form" autocomplete="off">
+        <div class="site-switch" role="radiogroup" aria-label="Sitio">
+          <label><input type="radio" name="site" value="chesscom" checked /><span>Chess.com</span></label>
+          <label><input type="radio" name="site" value="lichess" /><span>Lichess</span></label>
+        </div>
+        <div class="search-big">
+          <input name="user" placeholder="Tu usuario de Chess.com" required autofocus />
+          <button class="btn btn-primary btn-lg">Buscar partidas</button>
+        </div>
       </form>
       <form id="pgnForm" class="pgn-form" hidden>
-        <textarea name="pgn" rows="5" placeholder="Pega el enlace de una partida (chess.com/game/live/...) o un PGN completo"></textarea>
+        <textarea name="pgn" rows="5" placeholder="Pega el enlace de una partida de Chess.com o Lichess, o un PGN completo"></textarea>
         <button class="btn btn-primary btn-lg">Analizar partida</button>
       </form>
       ${
         recent.length
           ? `<div class="recent"><span>Recientes:</span>${recent
-              .map((u) => `<a class="chip" href="#/u/${encodeURIComponent(u)}">${esc(u)}</a>`)
+              .map(
+                (u) =>
+                  `<a class="chip" href="#/${SITES[u.site]?.prefix || "u"}/${encodeURIComponent(u.name)}">${esc(u.name)}${
+                    u.site === "lichess" ? ` <small class="muted">Lichess</small>` : ""
+                  }</a>`
+              )
               .join("")}</div>`
           : ""
       }
@@ -281,7 +330,7 @@ function showHome() {
   </section>
   <section class="features">
     ${feature("Barra de evaluación", "Ve en cada jugada quién va ganando y por cuánto, igual que en una transmisión.", `<div class="mini-bar"><div></div></div>`)}
-    ${feature("Jugadas clasificadas", "Brillante, gran jugada, mejor, imprecisión, error, error grave… en cada movimiento.", `${icon("brilliant")}${icon("great")}${icon("blunder")}`)}
+    ${feature("Jugadas clasificadas", "Brillante, genial, libro, mejor, imprecisión, error, error grave… en cada movimiento.", `${icon("brilliant")}${icon("great")}${icon("blunder")}`)}
     ${feature("Mejor jugada", "Un botón te muestra la mejor jugada en cualquier posición, tuya o de tu rival.", `<span class="bulb">💡</span>`)}
     ${feature("Precisión", "Tu precisión y la de tu rival, con el gráfico de evaluación de toda la partida.", `<span class="big-acc">87.4</span>`)}
   </section>`;
@@ -302,9 +351,13 @@ function showHome() {
       app.querySelector("#pgnForm").hidden = t.dataset.tab !== "pgn";
     })
   );
-  app.querySelector("#userForm").addEventListener("submit", (e) => {
+  const userForm = app.querySelector("#userForm");
+  userForm.addEventListener("change", (e) => {
+    if (e.target.name === "site") userForm.user.placeholder = `Tu usuario de ${SITES[e.target.value].name}`;
+  });
+  userForm.addEventListener("submit", (e) => {
     e.preventDefault();
-    handleSourceInput(e.target.user.value);
+    handleSourceInput(userForm.user.value, userForm.site.value);
   });
   app.querySelector("#pgnForm").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -319,18 +372,19 @@ function feature(title, text, visual) {
 // ---------------------------------------------------------------------------
 // Perfil + lista de partidas
 // ---------------------------------------------------------------------------
-async function showPlayer(user) {
+async function showPlayer(user, site = "chesscom") {
   const token = routeToken;
-  showLoading(`Buscando a ${user} en Chess.com…`);
+  const siteName = SITES[site].name;
+  showLoading(`Buscando a ${user} en ${siteName}…`);
   let data;
   try {
-    data = await loadPlayer(user);
+    data = await loadPlayer(user, site);
   } catch (e) {
     if (token === routeToken) showError(e.message);
     return;
   }
   if (token !== routeToken) return;
-  rememberUser(data.profile.username);
+  rememberUser(data.profile.username, site);
 
   const { profile, ratings, games } = data;
   const me = profile.username.toLowerCase();
@@ -350,7 +404,7 @@ async function showPlayer(user) {
       <div class="profile-info">
         <h2>${profile.title ? `<span class="title-badge">${esc(profile.title)}</span>` : ""}${esc(profile.username)} <span class="flag">${flag(profile.country)}</span></h2>
         ${profile.name ? `<p class="muted">${esc(profile.name)}</p>` : ""}
-        <a class="muted small" href="${esc(profile.url)}" target="_blank" rel="noopener">Ver perfil en Chess.com ↗</a>
+        <a class="muted small" href="${esc(profile.url)}" target="_blank" rel="noopener">Ver perfil en ${siteName} ↗</a>
       </div>
       <div class="ratings">
         ${ratingChip("rapid", "Rápidas")}${ratingChip("blitz", "Blitz")}${ratingChip("bullet", "Bala")}${ratingChip("daily", "Diarias")}
@@ -393,7 +447,7 @@ async function showPlayer(user) {
         const tc = TIME_CLASS[g.timeClass] || { icon: "", label: g.timeClass };
         const p = (s, color) =>
           `<div class="gl-player"><span class="sq-color ${color}"></span><span class="${s.username.toLowerCase() === me ? "me" : ""}">${esc(s.username)}</span> <span class="muted">(${s.rating ?? "?"})</span></div>`;
-        return `<a class="game-row" href="#/u/${encodeURIComponent(profile.username)}/${g.id}">
+        return `<a class="game-row" href="#/${SITES[site].prefix}/${encodeURIComponent(profile.username)}/${g.id}">
           <span class="gl-tc" title="${tc.label}">${tc.icon}</span>
           <div class="gl-players">${p(g.white, "w")}${p(g.black, "b")}</div>
           <span class="gl-result ${res}">${resLabel}</span>
@@ -415,20 +469,39 @@ async function showPlayer(user) {
 // ---------------------------------------------------------------------------
 // Entradas a la vista de analisis
 // ---------------------------------------------------------------------------
-async function showGameFromPlayer(user, id) {
+async function showGameFromPlayer(user, id, site = "chesscom") {
   const token = routeToken;
   showLoading("Cargando partida…");
   try {
-    const data = await loadPlayer(user);
+    const data = await loadPlayer(user, site);
     if (token !== routeToken) return;
     const g = data.games.find((x) => x.id === id);
     let game;
-    if (g) game = gameFromPgn(g.pgn, { key: `cc:${g.id}`, url: g.url });
+    if (site === "lichess") {
+      const lg = g || (await api(`/api/lichess?game=${encodeURIComponent(id)}`));
+      game = gameFromPgn(lg.pgn, { key: `li:${lg.id}`, url: lg.url });
+    } else if (g) game = gameFromPgn(g.pgn, { key: `cc:${g.id}`, url: g.url });
     else game = gameFromMoves(await api(`/api/game?type=live&id=${encodeURIComponent(id)}`));
     if (token !== routeToken) return;
     const isBlack = game.black.name.toLowerCase() === data.profile.username.toLowerCase();
-    const avatars = { [isBlack ? "b" : "w"]: data.profile.avatar };
-    showAnalysis(game, { flipped: isBlack, avatars, backHref: `#/u/${encodeURIComponent(data.profile.username)}` });
+    const avatars = data.profile.avatar ? { [isBlack ? "b" : "w"]: data.profile.avatar } : {};
+    showAnalysis(game, {
+      flipped: isBlack,
+      avatars,
+      backHref: `#/${SITES[site].prefix}/${encodeURIComponent(data.profile.username)}`,
+    });
+  } catch (e) {
+    if (token === routeToken) showError(e.message);
+  }
+}
+
+async function showLichessGame(id) {
+  const token = routeToken;
+  showLoading("Descargando partida de Lichess…");
+  try {
+    const g = await api(`/api/lichess?game=${encodeURIComponent(id)}`);
+    if (token !== routeToken) return;
+    showAnalysis(gameFromPgn(g.pgn, { key: `li:${g.id}`, url: g.url }), {});
   } catch (e) {
     if (token === routeToken) showError(e.message);
   }
@@ -509,7 +582,7 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
         <div class="game-info">
           ${game.opening ? `<div><span class="muted">Apertura</span> ${esc(game.opening)}</div>` : ""}
           <div><span class="muted">Resultado</span> <b>${esc(game.result)}</b> ${game.termination ? `· ${esc(game.termination)}` : ""}</div>
-          ${tc || h.Date ? `<div class="muted small">${esc([tc, h.Date?.replace(/\./g, "/")].filter(Boolean).join(" · "))}${game.url ? ` · <a href="${esc(game.url)}" target="_blank" rel="noopener">Ver en Chess.com ↗</a>` : ""}</div>` : ""}
+          ${tc || h.Date ? `<div class="muted small">${esc([tc, h.Date?.replace(/\./g, "/")].filter(Boolean).join(" · "))}${game.url ? ` · <a href="${esc(game.url)}" target="_blank" rel="noopener">Ver en ${game.url.includes("lichess.org") ? "Lichess" : "Chess.com"} ↗</a>` : ""}</div>` : ""}
         </div>
         <div class="summary" id="summary"></div>
         <div class="moves" id="moves"></div>
@@ -520,6 +593,7 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
         <button class="ctl" data-a="next" title="Siguiente (→)">▶</button>
         <button class="ctl" data-a="last" title="Final (Fin)">⏭</button>
         <button class="ctl" data-a="flip" title="Girar tablero (F)">⇅</button>
+        <button class="ctl" data-a="sound" id="soundBtn" title="Sonido (S)">${isSoundOn() ? "🔊" : "🔇"}</button>
         <button class="btn btn-best" id="bestBtn" title="Mostrar la mejor jugada (B)">💡 Mejor jugada</button>
       </div>
     </aside>
@@ -550,11 +624,36 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
     return game.initialClock;
   }
 
-  const sideToMove = () => game.fens[st.ply].split(" ")[1];
+  // Posicion que se muestra: la de la partida o la de una variante que el usuario esta explorando.
+  function view() {
+    const v = st.vari;
+    if (v && v.moves.length) {
+      const j = v.moves.length - 1;
+      return {
+        fen: v.moves[j].after,
+        ev: v.evals[j],
+        move: v.moves[j],
+        result: v.results[j],
+        before: j ? v.evals[j - 1] : st.evals[v.base] || v.baseEval,
+        vari: true,
+      };
+    }
+    const k = st.ply;
+    return {
+      fen: game.fens[k],
+      ev: st.evals[k],
+      move: k ? game.history[k - 1] : null,
+      result: st.results[k - 1],
+      before: st.evals[k - 1],
+      vari: false,
+    };
+  }
+
+  const sideToMove = () => view().fen.split(" ")[1];
 
   function renderBoard(animate = false) {
     const k = st.ply;
-    if (st.previewBest && k > 0 && st.results[k - 1]) {
+    if (st.previewBest && !st.vari && k > 0 && st.results[k - 1]) {
       const r = st.results[k - 1];
       const best = r.bestUci;
       board.set({
@@ -564,9 +663,10 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
       });
       return;
     }
-    const mv = k > 0 ? game.history[k - 1] : null;
+    const vw = view();
+    const mv = vw.move;
     const arrows = [];
-    const ev = st.evals[k];
+    const ev = vw.ev;
     if (st.showBest && ev?.best) arrows.push({ from: ev.best.slice(0, 2), to: ev.best.slice(2, 4), color: "#81b64c" });
     let lastMove = null;
     if (mv) {
@@ -576,11 +676,11 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
         lastMove.castle = mv.flags.includes("k") ? { from: "h" + r, to: "f" + r } : { from: "a" + r, to: "d" + r };
       }
     }
-    board.set({ fen: game.fens[k], lastMove, badge: st.results[k - 1]?.cls, arrows, animate });
+    board.set({ fen: vw.fen, lastMove, badge: vw.result?.cls, arrows, animate });
   }
 
   function renderEvalBar() {
-    const ev = st.evals[st.ply];
+    const ev = view().ev;
     const bar = $("#evalbar");
     bar.classList.toggle("flipped", st.flipped);
     const pct = ev ? evalBarPct(ev) : 50;
@@ -616,37 +716,45 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
 
   function renderFeedback() {
     const el = $("#feedback");
-    const k = st.ply;
-    const ev = st.evals[k];
+    const vw = view();
+    const ev = vw.ev;
     let html = "";
-    if (k === 0) {
-      html = `<div class="fb-main"><div class="fb-coach">♟</div><div><div class="fb-title">Posición inicial</div>
-        <div class="fb-detail">${game.opening ? esc(game.opening) + ". " : ""}Usa las flechas o haz clic en una jugada para recorrer la partida.</div></div></div>`;
+    if (vw.vari) {
+      const v = st.vari;
+      html += `<div class="vari-bar"><div><span class="muted small">Explorando otra jugada</span>
+          <div class="vari-line">${esc(formatLine(game.fens[v.base], v.moves.map((m) => m.san)))}</div></div>
+          <button class="btn btn-ghost btn-small" id="variBack">↩ Volver a la partida</button></div>`;
+    }
+    if (!vw.move) {
+      html += `<div class="fb-main"><div class="fb-coach">♟</div><div><div class="fb-title">Posición inicial</div>
+        <div class="fb-detail">${game.opening ? esc(game.opening) + ". " : ""}Usa las flechas para recorrer la partida, o arrastra una pieza para probar otra jugada.</div></div></div>`;
     } else {
-      const r = st.results[k - 1];
-      const mv = game.history[k - 1];
+      const r = vw.result;
       if (!r) {
-        html = `<div class="fb-main"><div class="fb-coach"><div class="spinner small"></div></div><div><div class="fb-title">${esc(mv.san)}</div><div class="fb-detail">Analizando esta jugada…</div></div></div>`;
+        html += `<div class="fb-main"><div class="fb-coach"><div class="spinner small"></div></div><div><div class="fb-title">${esc(vw.move.san)}</div><div class="fb-detail">Analizando esta jugada…</div></div></div>`;
       } else {
-        const ex = explain(r, st.evals[k - 1], st.evals[k]);
+        const ex = explain(r, vw.before, ev);
         const c = CLASSES[r.cls];
-        const showAlt = !["best", "great", "brilliant", "book"].includes(r.cls) && r.bestSan;
-        html = `<div class="fb-main" style="--c:${c.color}">
+        const showAlt = !vw.vari && !["best", "great", "brilliant", "book"].includes(r.cls) && r.bestSan;
+        html += `<div class="fb-main" style="--c:${c.color}">
           ${icon(r.cls, "lg")}
           <div class="fb-text"><div class="fb-title" style="color:${c.color}">${esc(ex.title)}</div>
           ${ex.detail ? `<div class="fb-detail">${esc(ex.detail)}</div>` : ""}</div>
           <span class="eval-chip ${whiteWinPct(ev) >= 50 ? "w" : "b"}">${formatEval(ev)}</span>
         </div>
-        ${showAlt ? `<button class="btn btn-ghost btn-small" id="previewBtn">${st.previewBest ? "↩ Volver a la jugada" : `👁 Ver la mejor: ${esc(r.bestSan)}`}</button>` : ""}`;
+        <div class="fb-actions">
+          ${showAlt ? `<button class="btn btn-ghost btn-small" id="previewBtn">${st.previewBest ? "↩ Volver a la jugada" : `👁 Ver la mejor: ${esc(r.bestSan)}`}</button>` : ""}
+          <button class="btn btn-ghost btn-small" id="shareBtn" title="Compartir una imagen de esta jugada">📤 Compartir</button>
+        </div>`;
       }
     }
     if (st.showBest) {
       if (ev?.best) {
         const who = sideToMove() === "w" ? "blancas" : "negras";
-        const line = pvToSan(game.fens[k], ev.pv, 6);
+        const line = pvToSan(vw.fen, ev.pv, 6);
         html += `<div class="best-box"><span class="bulb">💡</span><div>
-          <div>Mejor jugada para las <b>${who}</b>: <b class="best-san">${esc(uciToSan(game.fens[k], ev.best))}</b> <span class="muted">(${formatEval(ev)})</span></div>
-          ${line.length > 1 ? `<div class="muted small">Línea: ${esc(formatLine(game.fens[k], line))}</div>` : ""}</div></div>`;
+          <div>Mejor jugada para las <b>${who}</b>: <b class="best-san">${esc(uciToSan(vw.fen, ev.best))}</b> <span class="muted">(${formatEval(ev)})</span></div>
+          ${line.length > 1 ? `<div class="muted small">Línea: ${esc(formatLine(vw.fen, line))}</div>` : ""}</div></div>`;
       } else if (ev?.winner) {
         html += `<div class="best-box"><span class="bulb">💡</span><div>La partida terminó en esta posición.</div></div>`;
       } else {
@@ -659,6 +767,34 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
       renderBoard();
       renderFeedback();
     });
+    el.querySelector("#shareBtn")?.addEventListener("click", shareCurrent);
+    el.querySelector("#variBack")?.addEventListener("click", () => go(st.ply));
+  }
+
+  async function shareCurrent() {
+    const vw = view();
+    if (!vw.result || !vw.move) return;
+    const btn = $("#shareBtn");
+    btn.disabled = true;
+    btn.textContent = "Generando imagen…";
+    try {
+      const ex = explain(vw.result, vw.before, vw.ev);
+      const who = (p) => `${p.name}${p.rating ? ` (${p.rating})` : ""}`;
+      const blob = await renderShareImage({
+        fen: vw.fen,
+        flipped: st.flipped,
+        lastMove: { from: vw.move.from, to: vw.move.to },
+        cls: vw.result.cls,
+        title: ex.title,
+        subtitle: `${who(game.white)} vs ${who(game.black)}`,
+        evalText: formatEval(vw.ev),
+      });
+      const how = await shareImage(blob, `jugada-${vw.move.san.replace(/[^A-Za-z0-9]/g, "")}.png`, ex.title);
+      if (how === "downloaded") toast("Imagen descargada");
+    } catch {
+      toast("No se pudo generar la imagen");
+    }
+    renderFeedback();
   }
 
   function renderGraph() {
@@ -704,11 +840,19 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
           <span class="sum-n w">${s.w.counts[k]}</span>${icon(k)}<span class="sum-n b">${s.b.counts[k]}</span></div>`
       )
       .join("");
+    const elo = (a) => {
+      const r = estimateRating(a);
+      return r == null ? "—" : `≈ ${r}`;
+    };
     el.innerHTML = `
       <div class="acc-row">
-        <div class="acc-player"><span class="muted small">${esc(game.white.name)}</span><div class="acc-box w">${s.w.accuracy?.toFixed(1) ?? "—"}</div></div>
+        <span class="muted small acc-name">${esc(game.white.name)}</span><span></span><span class="muted small acc-name">${esc(game.black.name)}</span>
+        <div class="acc-box w">${s.w.accuracy?.toFixed(1) ?? "—"}</div>
         <div class="acc-label">Precisión</div>
-        <div class="acc-player"><span class="muted small">${esc(game.black.name)}</span><div class="acc-box b">${s.b.accuracy?.toFixed(1) ?? "—"}</div></div>
+        <div class="acc-box b">${s.b.accuracy?.toFixed(1) ?? "—"}</div>
+        <div class="acc-elo">${elo(s.w.accuracy)}</div>
+        <div class="acc-label small" title="Nivel aproximado al que se jugó esta partida, según la precisión">Rating estimado</div>
+        <div class="acc-elo">${elo(s.b.accuracy)}</div>
       </div>
       <div class="sum-table">${rows}</div>`;
   }
@@ -752,18 +896,115 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
   // ---------- navegacion ----------
   function go(ply) {
     const target = Math.max(0, Math.min(n, ply));
-    const animate = target === st.ply + 1;
+    const wasVari = !!st.vari;
+    const step = target - st.ply;
+    st.vari = null;
+    if (!wasVari) {
+      if (step === 1) playMove(game.history[target - 1]);
+      else if (step === -1) playMove({ san: "", flags: "n" });
+    }
     st.ply = target;
     st.previewBest = false;
-    renderAll(animate);
+    renderAll(step === 1 && !wasVari);
+  }
+
+  function back() {
+    const v = st.vari;
+    if (!v) return go(st.ply - 1);
+    v.moves.pop();
+    v.evals.length = v.moves.length;
+    v.results.length = v.moves.length;
+    if (!v.moves.length) st.vari = null;
+    playMove({ san: "", flags: "n" });
+    renderAll();
+  }
+
+  // ---------- explorar: mover piezas en el tablero ----------
+  let exploreEngine = null;
+  const getExplore = () => (exploreEngine ||= new Engine());
+
+  async function evalFen(fen) {
+    const term = terminalEval(new Chess(fen));
+    if (term) return term;
+    const lines = await getExplore().analyze(fen, { depth: 14, multipv: 2 });
+    const top = lines[0] || {};
+    return {
+      cp: top.cp ?? 0,
+      mate: top.mate ?? null,
+      best: top.move,
+      pv: (top.pv || []).slice(0, 8),
+      lines: lines.map((l) => ({ move: l.move, cp: l.cp, mate: l.mate })),
+    };
+  }
+
+  function playUserMove(from, to) {
+    const c = new Chess(view().fen);
+    let m;
+    try {
+      m = c.move({ from, to, promotion: "q" });
+    } catch {
+      playIllegal();
+      return;
+    }
+    if (!st.vari) {
+      // Si es la misma jugada de la partida, simplemente avanzamos.
+      const next = game.history[st.ply];
+      if (next && next.from === from && next.to === to) return go(st.ply + 1);
+      st.vari = { base: st.ply, moves: [], evals: [], results: [], baseEval: null };
+      st.previewBest = false;
+    }
+    const v = st.vari;
+    v.moves.push(m);
+    playMove(m);
+    renderAll(true);
+    evaluateVariation(v, v.moves.length - 1);
+  }
+
+  async function evaluateVariation(v, j) {
+    const m = v.moves[j];
+    try {
+      if (j === 0 && !st.evals[v.base] && !v.baseEval) v.baseEval = await evalFen(game.fens[v.base]);
+      const ev = await evalFen(m.after);
+      if (st.vari !== v || v.moves[j] !== m) return;
+      v.evals[j] = ev;
+      const before = j ? v.evals[j - 1] : st.evals[v.base] || v.baseEval;
+      if (before) {
+        const prev = j ? v.results[j - 1] : st.results[v.base - 1] || null;
+        v.results[j] = classifyMove(m, before, ev, prev, false);
+      }
+      renderAll();
+    } catch {
+      /* la variante se descarto */
+    }
+  }
+
+  board.el.classList.add("interactive");
+  board.setInteractive({
+    canMove(sq) {
+      if (st.previewBest) return false;
+      const c = new Chess(view().fen);
+      const p = c.get(sq);
+      return !!p && p.color === c.turn() && !c.isGameOver();
+    },
+    targets(sq) {
+      return [...new Set(new Chess(view().fen).moves({ square: sq, verbose: true }).map((m) => m.to))];
+    },
+    onMove: playUserMove,
+  });
+
+  function toggleSound() {
+    setSound(!isSoundOn());
+    $("#soundBtn").textContent = isSoundOn() ? "🔊" : "🔇";
+    if (isSoundOn()) playMove({ san: "", flags: "n" });
   }
 
   app.querySelector(".controls").addEventListener("click", (e) => {
     const a = e.target.closest("[data-a]")?.dataset.a;
     if (a === "first") go(0);
-    if (a === "prev") go(st.ply - 1);
+    if (a === "prev") back();
     if (a === "next") go(st.ply + 1);
     if (a === "last") go(n);
+    if (a === "sound") toggleSound();
     if (a === "flip") {
       st.flipped = !st.flipped;
       board.setFlipped(st.flipped);
@@ -793,7 +1034,8 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
 
   const onKey = (e) => {
     if (e.target.matches("input, textarea, select")) return;
-    if (e.key === "ArrowLeft") go(st.ply - 1);
+    if (e.key === "ArrowLeft") back();
+    else if (e.key === "s" || e.key === "S") toggleSound();
     else if (e.key === "ArrowRight") go(st.ply + 1);
     else if (e.key === "Home") go(0);
     else if (e.key === "End") go(n);
@@ -813,6 +1055,7 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
     runId++;
     document.removeEventListener("keydown", onKey);
     engine?.stop();
+    exploreEngine?.destroy();
   };
 
   async function run() {
