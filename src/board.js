@@ -163,18 +163,19 @@ export class Board {
    * @param {{from:string,to:string}} [o.lastMove]
    * @param {string} [o.badge] clave de CLASSES para el icono sobre la casilla destino
    * @param {{from:string,to:string,color:string}[]} [o.arrows]
+   * @param {string[]} [o.marks] casillas a destacar (pista)
    * @param {boolean} [o.animate]
    */
   set(o) {
     this.last = o;
     this.selected = null;
     this.hintsEl.innerHTML = "";
-    const { fen, lastMove, badge, arrows = [], animate } = o;
+    const { fen, lastMove, badge, arrows = [], marks = [], animate } = o;
 
-    // Resaltado de la ultima jugada
-    this.highlights.innerHTML = lastMove
-      ? [lastMove.from, lastMove.to].map((s) => this.cell(s, `<div class="hl"></div>`)).join("")
-      : "";
+    // Resaltado de la ultima jugada y casillas marcadas (pista)
+    this.highlights.innerHTML =
+      (lastMove ? [lastMove.from, lastMove.to].map((s) => this.cell(s, `<div class="hl"></div>`)).join("") : "") +
+      marks.map((s) => this.cell(s, `<div class="mark"></div>`)).join("");
 
     // Piezas
     const pieces = parseFen(fen);

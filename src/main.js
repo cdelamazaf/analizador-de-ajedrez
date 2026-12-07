@@ -487,6 +487,7 @@ async function showGameFromPlayer(user, id, site = "chesscom") {
     const avatars = data.profile.avatar ? { [isBlack ? "b" : "w"]: data.profile.avatar } : {};
     showAnalysis(game, {
       flipped: isBlack,
+      myColor: isBlack ? "b" : "w",
       avatars,
       backHref: `#/${SITES[site].prefix}/${encodeURIComponent(data.profile.username)}`,
     });
@@ -535,7 +536,7 @@ function showPgn() {
 let engine = null;
 const getEngine = () => (engine ||= new Engine());
 
-function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) {
+function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, backHref = "#/" }) {
   const token = routeToken;
   const n = game.history.length;
   const st = {
@@ -543,6 +544,7 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
     flipped,
     showBest: false,
     previewBest: false,
+    retry: null,
     depth: Number(localStorage.getItem("aa:depth")) || 14,
     evals: new Array(n + 1),
     results: new Array(n),
@@ -626,6 +628,11 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
 
   // Posicion que se muestra: la de la partida o la de una variante que el usuario esta explorando.
   function view() {
+    const R = st.retry;
+    if (R) {
+      const i = R.list[R.idx];
+      return { fen: R.shown?.fen || game.fens[i], ev: st.evals[i], move: null, result: null, before: null, vari: false };
+    }
     const v = st.vari;
     if (v && v.moves.length) {
       const j = v.moves.length - 1;
@@ -652,6 +659,7 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
   const sideToMove = () => view().fen.split(" ")[1];
 
   function renderBoard(animate = false) {
+    if (st.retry) return renderRetryBoard(animate);
     const k = st.ply;
     if (st.previewBest && !st.vari && k > 0 && st.results[k - 1]) {
       const r = st.results[k - 1];
@@ -716,6 +724,7 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
 
   function renderFeedback() {
     const el = $("#feedback");
+    if (st.retry) return renderRetryPanel(el);
     const vw = view();
     const ev = vw.ev;
     let html = "";
@@ -844,7 +853,13 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
       const r = estimateRating(a);
       return r == null ? "—" : `≈ ${r}`;
     };
+    const toRetry = retryList();
     el.innerHTML = `
+      ${
+        toRetry.length
+          ? `<button class="btn btn-primary retry-start" id="retryStart">🔁 Reintentar ${myColor ? "tus errores" : "los errores"} (${toRetry.length})</button>`
+          : `<div class="retry-none">${myColor ? "¡No cometiste errores para reintentar!" : "No hay errores para reintentar."}</div>`
+      }
       <div class="acc-row">
         <span class="muted small acc-name">${esc(game.white.name)}</span><span></span><span class="muted small acc-name">${esc(game.black.name)}</span>
         <div class="acc-box w">${s.w.accuracy?.toFixed(1) ?? "—"}</div>
@@ -855,6 +870,7 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
         <div class="acc-elo">${elo(s.b.accuracy)}</div>
       </div>
       <div class="sum-table">${rows}</div>`;
+    el.querySelector("#retryStart")?.addEventListener("click", startRetry);
   }
 
   function renderMoves() {
@@ -896,9 +912,10 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
   // ---------- navegacion ----------
   function go(ply) {
     const target = Math.max(0, Math.min(n, ply));
-    const wasVari = !!st.vari;
+    const wasVari = !!st.vari || !!st.retry;
     const step = target - st.ply;
     st.vari = null;
+    st.retry = null;
     if (!wasVari) {
       if (step === 1) playMove(game.history[target - 1]);
       else if (step === -1) playMove({ san: "", flags: "n" });
@@ -978,10 +995,212 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
     }
   }
 
+  // ---------- reintentar errores ----------
+  const RETRY_CLASSES = ["mistake", "miss", "blunder"];
+
+  /** Indices de las jugadas a reintentar: errores, omisiones y errores graves (del usuario si se sabe quien es). */
+  function retryList() {
+    const out = [];
+    st.results.forEach((r, i) => {
+      if (!r || !RETRY_CLASSES.includes(r.cls) || !st.evals[i]?.best) return;
+      if (myColor && r.move.color !== myColor) return;
+      out.push(i);
+    });
+    return out;
+  }
+
+  function startRetry() {
+    const list = retryList();
+    if (!list.length) return;
+    st.vari = null;
+    st.previewBest = false;
+    st.retry = { list, idx: 0, status: "waiting", attempts: 0, firstTry: 0, hint: false, shown: null, tried: null };
+    prepareRetry();
+  }
+
+  function prepareRetry() {
+    const R = st.retry;
+    const i = R.list[R.idx];
+    R.status = "waiting";
+    R.attempts = 0;
+    R.hint = false;
+    R.shown = null;
+    R.tried = null;
+    st.ply = i; // para el grafico y la lista de jugadas
+    const flipped = game.history[i].color === "b";
+    if (flipped !== st.flipped) {
+      st.flipped = flipped;
+      board.setFlipped(flipped);
+    }
+    renderAll();
+    $(".panel-top")?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }
+
+  function renderRetryBoard(animate) {
+    const R = st.retry;
+    const i = R.list[R.idx];
+    const prevMove = i > 0 ? game.history[i - 1] : null;
+    const best = st.evals[i].best;
+    const marks = R.hint && R.status !== "correct" ? [best.slice(0, 2)] : [];
+    const arrows = R.status === "revealed" ? [{ from: best.slice(0, 2), to: best.slice(2, 4), color: "#81b64c" }] : [];
+    if (R.shown) {
+      board.set({ fen: R.shown.fen, lastMove: R.shown.lastMove, badge: R.shown.badge, arrows, marks, animate });
+    } else {
+      board.set({ fen: game.fens[i], lastMove: prevMove ? { from: prevMove.from, to: prevMove.to } : null, arrows, marks });
+    }
+  }
+
+  function renderRetryPanel(el) {
+    const R = st.retry;
+    const total = R.list.length;
+    const head = `<div class="retry-head"><span>🔁 Reintentar errores</span>
+      <span class="muted small">${Math.min(R.idx + 1, total)} de ${total}</span>
+      <button class="retry-close" id="retryClose" title="Salir">✕</button></div>`;
+
+    if (R.status === "finished") {
+      el.innerHTML = `${head}<div class="fb-main retry-done"><div class="fb-coach">🏆</div><div class="fb-text">
+        <div class="fb-title">¡Terminaste!</div>
+        <div class="fb-detail">Encontraste la mejor jugada a la primera en <b>${R.firstTry} de ${total}</b> posiciones.</div></div></div>
+        <div class="fb-actions"><button class="btn btn-primary btn-small" id="retryAgain">Repetir</button>
+        <button class="btn btn-ghost btn-small" id="retryExit">Volver a la revisión</button></div>`;
+      el.querySelector("#retryAgain").addEventListener("click", startRetry);
+      el.querySelector("#retryExit").addEventListener("click", exitRetry);
+      el.querySelector("#retryClose").addEventListener("click", exitRetry);
+      return;
+    }
+
+    const i = R.list[R.idx];
+    const r = st.results[i];
+    const side = game.history[i].color === "w" ? "las blancas" : "las negras";
+    const bestSan = r.bestSan || uciToSan(game.fens[i], st.evals[i].best);
+    let body;
+    if (R.status === "waiting") {
+      body = `<div class="fb-main" style="--c:${CLASSES[r.cls].color}">${icon(r.cls, "lg")}<div class="fb-text">
+        <div class="fb-title">En la partida se jugó ${esc(r.move.san)}</div>
+        <div class="fb-detail">Fue ${esc(CLASSES[r.cls].phrase)}. Encuentra una jugada mejor para ${side}.</div></div></div>`;
+    } else if (R.status === "checking") {
+      body = `<div class="fb-main"><div class="fb-coach"><div class="spinner small"></div></div><div class="fb-text">
+        <div class="fb-title">${esc(R.tried.san)}</div><div class="fb-detail">Revisando tu jugada…</div></div></div>`;
+    } else if (R.status === "wrong") {
+      const c = CLASSES[R.tried.cls] || CLASSES.mistake;
+      body = `<div class="fb-main" style="--c:${c.color}">${icon(R.tried.cls || "mistake", "lg")}<div class="fb-text">
+        <div class="fb-title" style="color:${c.color}">${esc(R.tried.san)} no es la mejor</div>
+        <div class="fb-detail">Sería ${esc(c.phrase)}. Inténtalo otra vez.</div></div></div>`;
+    } else if (R.status === "correct") {
+      const c = CLASSES[R.tried.cls];
+      body = `<div class="fb-main" style="--c:${c.color}">${icon(R.tried.cls, "lg")}<div class="fb-text">
+        <div class="fb-title" style="color:${c.color}">¡Bien! ${esc(R.tried.san)} es ${esc(c.phrase)}</div>
+        <div class="fb-detail">${R.attempts === 0 ? "¡A la primera!" : `Lo lograste en ${R.attempts + 1} intentos.`}${
+          R.tried.uci !== st.evals[i].best ? ` La del motor era ${esc(bestSan)}.` : ""
+        }</div></div></div>`;
+    } else {
+      body = `<div class="fb-main" style="--c:${CLASSES.best.color}">${icon("best", "lg")}<div class="fb-text">
+        <div class="fb-title">La mejor era ${esc(bestSan)}</div>
+        <div class="fb-detail">Mira la flecha verde en el tablero.</div></div></div>`;
+    }
+
+    const solving = R.status === "waiting" || R.status === "wrong";
+    const last = R.idx === total - 1;
+    const actions = solving
+      ? `<button class="btn btn-ghost btn-small" id="retryHint" ${R.hint ? "disabled" : ""}>💡 Pista</button>
+         <button class="btn btn-ghost btn-small" id="retryShow">Ver solución</button>
+         <button class="btn btn-ghost btn-small" id="retrySkip">Saltar ▶</button>`
+      : R.status === "checking"
+        ? ""
+        : `<button class="btn btn-primary btn-small" id="retryNext">${last ? "Terminar" : "Siguiente ▶"}</button>`;
+    el.innerHTML = `${head}${body}<div class="fb-actions">${actions}</div>`;
+
+    el.querySelector("#retryClose").addEventListener("click", exitRetry);
+    el.querySelector("#retryHint")?.addEventListener("click", () => {
+      R.hint = true;
+      renderAll();
+    });
+    el.querySelector("#retryShow")?.addEventListener("click", () => {
+      R.status = "revealed";
+      R.shown = null;
+      renderAll();
+    });
+    el.querySelector("#retrySkip")?.addEventListener("click", nextRetry);
+    el.querySelector("#retryNext")?.addEventListener("click", nextRetry);
+  }
+
+  function nextRetry() {
+    const R = st.retry;
+    if (R.idx >= R.list.length - 1) {
+      R.status = "finished";
+      R.shown = null;
+      renderAll();
+      return;
+    }
+    R.idx++;
+    prepareRetry();
+  }
+
+  function exitRetry() {
+    const i = st.retry ? st.retry.list[st.retry.idx] : st.ply;
+    st.retry = null;
+    st.ply = i;
+    renderAll();
+  }
+
+  async function handleRetryMove(from, to) {
+    const R = st.retry;
+    const i = R.list[R.idx];
+    const c = new Chess(game.fens[i]);
+    let m;
+    try {
+      m = c.move({ from, to, promotion: "q" });
+    } catch {
+      playIllegal();
+      return;
+    }
+    const uci = m.from + m.to + (m.promotion || "");
+    const before = st.evals[i];
+    R.tried = { san: m.san, uci, cls: null };
+    R.shown = { fen: m.after, lastMove: { from, to }, badge: null };
+    playMove(m);
+
+    let cls;
+    if (uci === before.best) cls = "best";
+    else {
+      R.status = "checking";
+      renderAll(true);
+      let ev;
+      try {
+        ev = await evalFen(m.after);
+      } catch {
+        return;
+      }
+      if (st.retry !== R || R.list[R.idx] !== i || R.tried?.uci !== uci) return;
+      cls = classifyMove(m, before, ev, null, false).cls;
+    }
+    R.tried.cls = cls;
+    R.shown.badge = cls;
+    const good = ["brilliant", "great", "best", "excellent"].includes(cls);
+    if (good) {
+      if (R.attempts === 0) R.firstTry++;
+      R.status = "correct";
+      renderAll(cls === "best");
+      return;
+    }
+    R.attempts++;
+    R.status = "wrong";
+    playIllegal();
+    renderAll(true);
+    // Volver a la posicion para que intente de nuevo
+    setTimeout(() => {
+      if (st.retry === R && R.status === "wrong" && R.tried?.uci === uci) {
+        R.shown = null;
+        renderBoard();
+      }
+    }, 1100);
+  }
+
   board.el.classList.add("interactive");
   board.setInteractive({
     canMove(sq) {
       if (st.previewBest) return false;
+      if (st.retry && !["waiting", "wrong"].includes(st.retry.status)) return false;
       const c = new Chess(view().fen);
       const p = c.get(sq);
       return !!p && p.color === c.turn() && !c.isGameOver();
@@ -989,7 +1208,7 @@ function showAnalysis(game, { flipped = false, avatars = {}, backHref = "#/" }) 
     targets(sq) {
       return [...new Set(new Chess(view().fen).moves({ square: sq, verbose: true }).map((m) => m.to))];
     },
-    onMove: playUserMove,
+    onMove: (from, to) => (st.retry ? handleRetryMove(from, to) : playUserMove(from, to)),
   });
 
   function toggleSound() {
