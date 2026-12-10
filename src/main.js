@@ -233,6 +233,7 @@ function hash(s) {
 // Router
 // ---------------------------------------------------------------------------
 let routeToken = 0;
+const HOME_TITLE = document.title;
 let cleanup = null;
 
 function route() {
@@ -248,6 +249,12 @@ function route() {
     .filter(Boolean)
     .map(decodeURIComponent);
   const site = parts[0] === "l" ? "lichess" : "chesscom";
+  document.title =
+    (parts[0] === "u" || parts[0] === "l") && parts[1]
+      ? `${parts[2] ? "Revisión de partida" : "Partidas y estadísticas"} de ${parts[1]} · Analizador de Ajedrez`
+      : parts[0] === "g" || parts[0] === "lg" || parts[0] === "pgn"
+        ? "Revisión de partida · Analizador de Ajedrez"
+        : HOME_TITLE;
   if ((parts[0] === "u" || parts[0] === "l") && parts[1] && parts[2]) return showGameFromPlayer(parts[1], parts[2], site, Number(parts[3]) || 0);
   if ((parts[0] === "u" || parts[0] === "l") && parts[1]) return showPlayer(parts[1], site);
   if (parts[0] === "g" && parts[1] && parts[2]) return showGameFromLink(parts[1], parts[2]);
@@ -335,6 +342,18 @@ function showHome() {
     ${feature("Jugadas clasificadas", "Brillante, genial, libro, mejor, imprecisión, error, error grave… en cada movimiento.", `${icon("brilliant")}${icon("great")}${icon("blunder")}`)}
     ${feature("Mejor jugada", "Un botón te muestra la mejor jugada en cualquier posición, tuya o de tu rival.", `<span class="bulb">${ic("bulb")}</span>`)}
     ${feature("Precisión", "Tu precisión y la de tu rival, con el gráfico de evaluación de toda la partida.", `<span class="big-acc">87.4</span>`)}
+  </section>
+  <section class="faq" aria-labelledby="faqTitle">
+    <h2 id="faqTitle">Preguntas frecuentes</h2>
+    ${[
+      ["¿Es gratis? ¿Tiene límite de partidas?", "Es gratis y sin límite. La revisión de Chess.com permite una partida al día en el plan gratuito; aquí puedes revisar todas las que quieras, porque el motor Stockfish corre en tu propio navegador."],
+      ["¿Necesito crear una cuenta?", "No. Escribe tu usuario de Chess.com o de Lichess y verás tus partidas públicas de los últimos meses. También puedes pegar el enlace de una partida o un PGN."],
+      ["¿Cómo se clasifican las jugadas?", "Cada jugada se compara con la mejor según Stockfish y se mide cuánto cambian tus probabilidades de ganar: brillante, genial, mejor, excelente, buena, libro, imprecisión, error, omisión y error grave, como en Chess.com."],
+      ["¿Qué estadísticas muestra?", "Tus resultados con blancas y negras, cómo ganas y cómo pierdes (jaque mate, abandono, tiempo), tus rachas, cuánto duran tus partidas, tus aperturas, tu precisión por fase y tus jugadas brillantes."],
+      ["¿Funciona en el celular?", "Sí. Además puedes instalarla como app: en Android toca «Instalar app» o el menú del navegador, y en iPhone usa Compartir → «Agregar a inicio»."],
+    ]
+      .map(([q, a]) => `<details class="faq-item"><summary>${q}</summary><p>${a}</p></details>`)
+      .join("")}
   </section>`;
 
   const hb = new Board(document.getElementById("heroBoard"));
@@ -2054,6 +2073,31 @@ function formatLine(fen, sans) {
     white = !white;
   });
   return out.trim();
+}
+
+// ---------------------------------------------------------------------------
+// App instalable (PWA)
+// ---------------------------------------------------------------------------
+if ("serviceWorker" in navigator && import.meta.env.PROD) {
+  window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
+}
+{
+  let installEvent = null;
+  const btn = document.getElementById("installBtn");
+  btn.innerHTML = `${ic("download")} Instalar app`;
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    installEvent = e;
+    btn.hidden = false;
+  });
+  btn.addEventListener("click", async () => {
+    if (!installEvent) return;
+    installEvent.prompt();
+    await installEvent.userChoice.catch(() => null);
+    installEvent = null;
+    btn.hidden = true;
+  });
+  window.addEventListener("appinstalled", () => (btn.hidden = true));
 }
 
 route();

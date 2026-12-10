@@ -1,0 +1,23 @@
+{
+  "name": "Analizador de Ajedrez",
+  "short_name": "Analizador",
+  "description": "Revisión gratis de tus partidas de Chess.com y Lichess con Stockfish: jugadas brillantes, errores, precisión y estadísticas.",
+  "lang": "es",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#302e2b",
+  "theme_color": "#262421",
+  "categories": ["games", "education", "sports"],
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ],
+  "shortcuts": [
+    { "name": "Pegar un PGN", "url": "/#/pgn", "icons": [{ "src": "/icon-192.png", "sizes": "192x192" }] }
+  ]
+}
