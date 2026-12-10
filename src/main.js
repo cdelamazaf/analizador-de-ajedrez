@@ -19,6 +19,7 @@ import {
 } from "./analysis.js";
 import { isSoundOn, playIllegal, playMove, setSound } from "./sounds.js";
 import { renderShareImage, shareImage } from "./share.js";
+import { ic } from "./icons.js";
 import { evaluatePosition, findCached, readCache, reviewGame, writeCache } from "./review.js";
 import { PHASES, accuracyClass, aggregate, coachLines, gameRecord, gamePhases, phaseStats } from "./coach.js";
 
@@ -61,10 +62,10 @@ function formatClock(sec) {
 }
 
 const TIME_CLASS = {
-  bullet: { label: "Bala", icon: "•" },
-  blitz: { label: "Blitz", icon: "⚡" },
-  rapid: { label: "Rápidas", icon: "⏱" },
-  daily: { label: "Diarias", icon: "☀" },
+  bullet: { label: "Bala", icon: ic("bullet") },
+  blitz: { label: "Blitz", icon: ic("zap") },
+  rapid: { label: "Rápidas", icon: ic("timer") },
+  daily: { label: "Diarias", icon: ic("sun") },
 };
 
 const DRAWS = ["agreed", "repetition", "stalemate", "insufficient", "50move", "timevsinsufficient", "draw"];
@@ -332,7 +333,7 @@ function showHome() {
   <section class="features">
     ${feature("Barra de evaluación", "Ve en cada jugada quién va ganando y por cuánto, igual que en una transmisión.", `<div class="mini-bar"><div></div></div>`)}
     ${feature("Jugadas clasificadas", "Brillante, genial, libro, mejor, imprecisión, error, error grave… en cada movimiento.", `${icon("brilliant")}${icon("great")}${icon("blunder")}`)}
-    ${feature("Mejor jugada", "Un botón te muestra la mejor jugada en cualquier posición, tuya o de tu rival.", `<span class="bulb">💡</span>`)}
+    ${feature("Mejor jugada", "Un botón te muestra la mejor jugada en cualquier posición, tuya o de tu rival.", `<span class="bulb">${ic("bulb")}</span>`)}
     ${feature("Precisión", "Tu precisión y la de tu rival, con el gráfico de evaluación de toda la partida.", `<span class="big-acc">87.4</span>`)}
   </section>`;
 
@@ -405,7 +406,7 @@ async function showPlayer(user, site = "chesscom") {
       <div class="profile-info">
         <h2>${profile.title ? `<span class="title-badge">${esc(profile.title)}</span>` : ""}${esc(profile.username)} <span class="flag">${flag(profile.country)}</span></h2>
         ${profile.name ? `<p class="muted">${esc(profile.name)}</p>` : ""}
-        <a class="muted small" href="${esc(profile.url)}" target="_blank" rel="noopener">Ver perfil en ${siteName} ↗</a>
+        <a class="muted small" href="${esc(profile.url)}" target="_blank" rel="noopener">Ver perfil en ${siteName} ${ic("external", "ic-sm")}</a>
       </div>
       <div class="ratings">
         ${ratingChip("rapid", "Rápidas")}${ratingChip("blitz", "Blitz")}${ratingChip("bullet", "Bala")}${ratingChip("daily", "Diarias")}
@@ -415,7 +416,7 @@ async function showPlayer(user, site = "chesscom") {
       <div class="games-head">
         <div class="view-tabs">
           <button class="vtab active" data-v="list">Partidas</button>
-          <button class="vtab" data-v="stats">📊 Estadísticas</button>
+          <button class="vtab" data-v="stats">${ic("chart")} Estadísticas</button>
         </div>
         <div class="filters">
           <button class="filter active" data-f="all">Todas</button>
@@ -646,7 +647,7 @@ function createStats({ site, me, games, el, token, profile }) {
           <span>Analizando partida ${Math.min(batch.idx + 1, batch.ids.length)} de ${batch.ids.length}…</span></div>
           <button class="btn btn-ghost btn-small" id="batchStop">Detener</button></div>`
       : pending.length
-        ? `<button class="btn btn-primary" id="batchGo">🔍 Analizar ${Math.min(BATCH_SIZE, pending.length)} partidas más</button>
+        ? `<button class="btn btn-primary" id="batchGo">${ic("search")} Analizar ${Math.min(BATCH_SIZE, pending.length)} partidas más</button>
            <span class="muted small">Quedan ${pending.length} sin analizar. Se analizan en tu navegador (unos segundos por partida).</span>`
         : `<span class="muted small">Todas las partidas de esta lista están analizadas.</span>`;
 
@@ -837,8 +838,8 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     </div>
     <aside class="panel">
       <div class="panel-head">
-        <a class="back" href="${backHref}" title="Volver">‹</a>
-        <span class="panel-title">★ Revisión de partida</span>
+        <a class="back" href="${backHref}" title="Volver" aria-label="Volver">${ic("chevronLeft")}</a>
+        <span class="panel-title">Revisión de partida</span>
         <select id="depth" title="Profundidad del análisis">
           ${Object.entries(DEPTHS)
             .map(([d, l]) => `<option value="${d}" ${Number(d) === st.depth ? "selected" : ""}>${l} (prof. ${d})</option>`)
@@ -855,20 +856,20 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
         <div class="game-info">
           ${game.opening ? `<div><span class="muted">Apertura</span> ${esc(game.opening)}</div>` : ""}
           <div><span class="muted">Resultado</span> <b>${esc(game.result)}</b> ${game.termination ? `· ${esc(game.termination)}` : ""}</div>
-          ${tc || h.Date ? `<div class="muted small">${esc([tc, h.Date?.replace(/\./g, "/")].filter(Boolean).join(" · "))}${game.url ? ` · <a href="${esc(game.url)}" target="_blank" rel="noopener">Ver en ${game.url.includes("lichess.org") ? "Lichess" : "Chess.com"} ↗</a>` : ""}</div>` : ""}
+          ${tc || h.Date ? `<div class="muted small">${esc([tc, h.Date?.replace(/\./g, "/")].filter(Boolean).join(" · "))}${game.url ? ` · <a href="${esc(game.url)}" target="_blank" rel="noopener">Ver en ${game.url.includes("lichess.org") ? "Lichess" : "Chess.com"} ${ic("external", "ic-sm")}</a>` : ""}</div>` : ""}
         </div>
         <div class="summary" id="summary"></div>
         <div class="moves" id="moves"></div>
       </div>
       <div class="controls">
-        <button class="ctl" data-a="first" title="Inicio (Inicio)">⏮</button>
-        <button class="ctl" data-a="prev" title="Anterior (←)">◀</button>
-        <button class="ctl" data-a="next" title="Siguiente (→)">▶</button>
-        <button class="ctl" data-a="last" title="Final (Fin)">⏭</button>
-        <button class="ctl" data-a="flip" title="Girar tablero (F)">⇅</button>
-        <button class="ctl" data-a="live" id="liveBtn" title="Motor en vivo: análisis continuo de la posición (L)">∞</button>
-        <button class="ctl" data-a="sound" id="soundBtn" title="Sonido (S)">${isSoundOn() ? "🔊" : "🔇"}</button>
-        <button class="btn btn-best" id="bestBtn" title="Mostrar la mejor jugada (B)">💡 Mejor jugada</button>
+        <button class="ctl" data-a="first" title="Inicio (Inicio)" aria-label="Inicio">${ic("skipBack")}</button>
+        <button class="ctl" data-a="prev" title="Anterior (←)" aria-label="Anterior">${ic("chevronLeft")}</button>
+        <button class="ctl" data-a="next" title="Siguiente (→)" aria-label="Siguiente">${ic("chevronRight")}</button>
+        <button class="ctl" data-a="last" title="Final (Fin)" aria-label="Final">${ic("skipForward")}</button>
+        <button class="ctl" data-a="flip" title="Girar tablero (F)" aria-label="Girar tablero">${ic("flip")}</button>
+        <button class="ctl" data-a="live" id="liveBtn" title="Motor en vivo: análisis continuo de la posición (L)" aria-label="Motor en vivo">${ic("infinity")}</button>
+        <button class="ctl" data-a="sound" id="soundBtn" title="Sonido (S)" aria-label="Sonido">${ic(isSoundOn() ? "volume" : "mute")}</button>
+        <button class="btn btn-best" id="bestBtn" title="Mostrar la mejor jugada (B)">${ic("bulb")} Mejor jugada</button>
       </div>
     </aside>
   </section>`;
@@ -1004,10 +1005,10 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
       const v = st.vari;
       html += `<div class="vari-bar"><div><span class="muted small">Explorando otra jugada</span>
           <div class="vari-line">${esc(formatLine(game.fens[v.base], v.moves.slice(0, v.cur).map((m) => m.san)))}</div></div>
-          <button class="btn btn-ghost btn-small" id="variBack">↩ Volver a la partida</button></div>`;
+          <button class="btn btn-ghost btn-small" id="variBack">${ic("undo")} Volver a la partida</button></div>`;
     }
     if (!vw.move) {
-      html += `<div class="fb-main"><div class="fb-coach">♟</div><div><div class="fb-title">Posición inicial</div>
+      html += `<div class="fb-main"><div class="fb-coach"><svg viewBox="0 0 40 40" aria-hidden="true"><use href="/pieces.svg#wp"/></svg></div><div><div class="fb-title">Posición inicial</div>
         <div class="fb-detail">${game.opening ? esc(game.opening) + ". " : ""}Usa las flechas para recorrer la partida, o arrastra una pieza para probar otra jugada.</div></div></div>`;
     } else {
       const r = vw.result;
@@ -1024,8 +1025,8 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
           <span class="eval-chip ${whiteWinPct(ev) >= 50 ? "w" : "b"}">${formatEval(ev)}</span>
         </div>
         <div class="fb-actions">
-          ${showAlt ? `<button class="btn btn-ghost btn-small" id="previewBtn">${st.previewBest ? "↩ Volver a la jugada" : `👁 Ver la mejor: ${esc(r.bestSan)}`}</button>` : ""}
-          <button class="btn btn-ghost btn-small" id="shareBtn" title="Compartir una imagen de esta jugada">📤 Compartir</button>
+          ${showAlt ? `<button class="btn btn-ghost btn-small" id="previewBtn">${st.previewBest ? `${ic("undo")} Volver a la jugada` : `${ic("eye")} Ver la mejor: ${esc(r.bestSan)}`}</button>` : ""}
+          <button class="btn btn-ghost btn-small" id="shareBtn" title="Compartir una imagen de esta jugada">${ic("share")} Compartir</button>
         </div>`;
       }
     }
@@ -1033,13 +1034,13 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
       if (ev?.best) {
         const who = sideToMove() === "w" ? "blancas" : "negras";
         const line = pvToSan(vw.fen, ev.pv, 6);
-        html += `<div class="best-box"><span class="bulb">💡</span><div>
+        html += `<div class="best-box"><span class="bulb">${ic("bulb")}</span><div>
           <div>Mejor jugada para las <b>${who}</b>: <b class="best-san">${esc(uciToSan(vw.fen, ev.best))}</b> <span class="muted">(${formatEval(ev)})</span></div>
           ${line.length > 1 ? `<div class="muted small">Línea: ${esc(formatLine(vw.fen, line))}</div>` : ""}</div></div>`;
       } else if (ev?.winner) {
-        html += `<div class="best-box"><span class="bulb">💡</span><div>La partida terminó en esta posición.</div></div>`;
+        html += `<div class="best-box"><span class="bulb">${ic("bulb")}</span><div>La partida terminó en esta posición.</div></div>`;
       } else {
-        html += `<div class="best-box"><span class="bulb">💡</span><div>Calculando la mejor jugada…</div></div>`;
+        html += `<div class="best-box"><span class="bulb">${ic("bulb")}</span><div>Calculando la mejor jugada…</div></div>`;
       }
     }
     el.innerHTML = html;
@@ -1145,10 +1146,10 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
       .map((p) => `<div class="ph-row">${phaseCell(ps.w[p])}<span class="ph-label">${PHASES[p].label}</span>${phaseCell(ps.b[p])}</div>`)
       .join("");
     el.innerHTML = `
-      <div class="coach"><div class="coach-ava">🎓</div><div class="coach-text">${coachHtml}</div></div>
+      <div class="coach"><div class="coach-ava">${ic("coach")}</div><div class="coach-text">${coachHtml}</div></div>
       ${
         toRetry.length
-          ? `<button class="btn btn-primary retry-start" id="retryStart">🔁 Reintentar ${myColor ? "tus errores" : "los errores"} (${toRetry.length})</button>`
+          ? `<button class="btn btn-primary retry-start" id="retryStart">${ic("retry")} Reintentar ${myColor ? "tus errores" : "los errores"} (${toRetry.length})</button>`
           : `<div class="retry-none">${myColor ? "¡No cometiste errores para reintentar!" : "No hay errores para reintentar."}</div>`
       }
       <div class="acc-row">
@@ -1195,7 +1196,7 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
             white = !white;
           });
           return `<div class="mv-line ${st.vari === v ? "current" : ""}"><span class="lv-branch">↳</span><div class="lv-moves">${out}</div>
-            <button class="lv-del" data-del="${k}" title="Borrar esta variante">✕</button></div>`;
+            <button class="lv-del" data-del="${k}" title="Borrar esta variante" aria-label="Borrar esta variante">${ic("x")}</button></div>`;
         })
         .join("");
     // Cada variante va bajo la fila de la jugada que reemplaza (base = indice de esa jugada)
@@ -1203,7 +1204,7 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     const linesFor = (ply) => (shown.has(ply) ? "" : (shown.add(ply), linesAt(ply)));
     for (let row = 0; row * 2 - start < n; row++) {
       const wi = row * 2 - start;
-      html += `<div class="mv-row"><span class="mv-num">${startNum + row}.</span>${cell(wi)}${cell(wi + 1)}</div>`;
+      html += `<div class="mv-row${row % 2 ? "" : " alt"}"><span class="mv-num">${startNum + row}.</span>${cell(wi)}${cell(wi + 1)}</div>`;
       html += linesFor(wi) + linesFor(wi + 1);
     }
     html += linesFor(n);
@@ -1284,15 +1285,15 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     const fen = live.want;
     if (!fen) return;
     if (live.lines && !live.lines.length) {
-      el.innerHTML = `<div class="live-head"><b>∞ Motor en vivo</b><span class="muted small">Fin de la partida</span></div>`;
+      el.innerHTML = `<div class="live-head"><b>${ic("infinity")} Motor en vivo</b><span class="muted small">Fin de la partida</span></div>`;
       return;
     }
     if (!live.lines) {
-      el.innerHTML = `<div class="live-head"><b>∞ Motor en vivo</b><span class="muted small">Pensando…</span></div>`;
+      el.innerHTML = `<div class="live-head"><b>${ic("infinity")} Motor en vivo</b><span class="muted small">Pensando…</span></div>`;
       return;
     }
     const depth = Math.max(...live.lines.map((l) => l.depth || 0));
-    el.innerHTML = `<div class="live-head"><b>∞ Motor en vivo</b><span class="muted small">Profundidad ${depth}</span></div>
+    el.innerHTML = `<div class="live-head"><b>${ic("infinity")} Motor en vivo</b><span class="muted small">Profundidad ${depth}</span></div>
       ${live.lines
         .map((l, k) => {
           const ev = { cp: l.cp, mate: l.mate };
@@ -1561,12 +1562,12 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
   function renderRetryPanel(el) {
     const R = st.retry;
     const total = R.list.length;
-    const head = `<div class="retry-head"><span>🔁 Reintentar errores</span>
+    const head = `<div class="retry-head"><span>${ic("retry")} Reintentar errores</span>
       <span class="muted small">${Math.min(R.idx + 1, total)} de ${total}</span>
-      <button class="retry-close" id="retryClose" title="Salir">✕</button></div>`;
+      <button class="retry-close" id="retryClose" title="Salir" aria-label="Salir">${ic("x")}</button></div>`;
 
     if (R.status === "finished") {
-      el.innerHTML = `${head}<div class="fb-main retry-done"><div class="fb-coach">🏆</div><div class="fb-text">
+      el.innerHTML = `${head}<div class="fb-main retry-done"><div class="fb-coach">${ic("trophy")}</div><div class="fb-text">
         <div class="fb-title">¡Terminaste!</div>
         <div class="fb-detail">Encontraste la mejor jugada a la primera en <b>${R.firstTry} de ${total}</b> posiciones.</div></div></div>
         <div class="fb-actions"><button class="btn btn-primary btn-small" id="retryAgain">Repetir</button>
@@ -1610,12 +1611,12 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
     const solving = R.status === "waiting" || R.status === "wrong";
     const last = R.idx === total - 1;
     const actions = solving
-      ? `<button class="btn btn-ghost btn-small" id="retryHint" ${R.hint ? "disabled" : ""}>💡 Pista</button>
+      ? `<button class="btn btn-ghost btn-small" id="retryHint" ${R.hint ? "disabled" : ""}>${ic("bulb")} Pista</button>
          <button class="btn btn-ghost btn-small" id="retryShow">Ver solución</button>
-         <button class="btn btn-ghost btn-small" id="retrySkip">Saltar ▶</button>`
+         <button class="btn btn-ghost btn-small" id="retrySkip">Saltar ${ic("chevronRight")}</button>`
       : R.status === "checking"
         ? ""
-        : `<button class="btn btn-primary btn-small" id="retryNext">${last ? "Terminar" : "Siguiente ▶"}</button>`;
+        : `<button class="btn btn-primary btn-small" id="retryNext">${last ? "Terminar" : `Siguiente ${ic("chevronRight")}`}</button>`;
     el.innerHTML = `${head}${body}<div class="fb-actions">${actions}</div>`;
 
     el.querySelector("#retryClose").addEventListener("click", exitRetry);
@@ -1721,7 +1722,7 @@ function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, bac
 
   function toggleSound() {
     setSound(!isSoundOn());
-    $("#soundBtn").textContent = isSoundOn() ? "🔊" : "🔇";
+    $("#soundBtn").innerHTML = ic(isSoundOn() ? "volume" : "mute");
     if (isSoundOn()) playMove({ san: "", flags: "n" });
   }
 
