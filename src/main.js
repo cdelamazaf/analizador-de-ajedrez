@@ -248,7 +248,7 @@ function route() {
     .filter(Boolean)
     .map(decodeURIComponent);
   const site = parts[0] === "l" ? "lichess" : "chesscom";
-  if ((parts[0] === "u" || parts[0] === "l") && parts[1] && parts[2]) return showGameFromPlayer(parts[1], parts[2], site);
+  if ((parts[0] === "u" || parts[0] === "l") && parts[1] && parts[2]) return showGameFromPlayer(parts[1], parts[2], site, Number(parts[3]) || 0);
   if ((parts[0] === "u" || parts[0] === "l") && parts[1]) return showPlayer(parts[1], site);
   if (parts[0] === "g" && parts[1] && parts[2]) return showGameFromLink(parts[1], parts[2]);
   if (parts[0] === "lg" && parts[1]) return showLichessGame(parts[1]);
@@ -509,6 +509,39 @@ function pgnOpening(pgn) {
   return name && !/^(undefined|\?)$/i.test(name) ? familyName(name) : "";
 }
 
+// Motivo con el que termina una partida (codigos de resultado de Chess.com).
+const REASONS = {
+  checkmated: "Jaque mate",
+  resigned: "Abandono",
+  timeout: "Tiempo",
+  abandoned: "Desconexión",
+  agreed: "Acuerdo",
+  repetition: "Repetición",
+  stalemate: "Ahogado",
+  insufficient: "Material insuficiente",
+  "50move": "Regla de 50 jugadas",
+  timevsinsufficient: "Tiempo sin material para ganar",
+  draw: "Tablas",
+};
+const reasonLabel = (r) => REASONS[r] || "Otro motivo";
+
+/** Numero de jugadas completas de una partida, leyendo el PGN sin reproducirlo. */
+function pgnMoveCount(pgn) {
+  const body = String(pgn || "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\{[^}]*\}/g, "")
+    .replace(/\([^)]*\)/g, "");
+  let max = 0;
+  for (const m of body.matchAll(/(\d+)\.(?!\.)/g)) max = Math.max(max, Number(m[1]));
+  return max;
+}
+
+const LENGTHS = [
+  { key: "short", label: "Cortas", hint: "hasta 25 jugadas", test: (n) => n <= 25 },
+  { key: "mid", label: "Medias", hint: "26 a 40 jugadas", test: (n) => n > 25 && n <= 40 },
+  { key: "long", label: "Largas", hint: "más de 40 jugadas", test: (n) => n > 40 },
+];
+
 function createStats({ site, me, games, el, token, profile }) {
   const prefix = site === "lichess" ? "li" : "cc";
   const records = new Map(); // id -> record | null (sin analizar)
@@ -604,6 +637,106 @@ function createStats({ site, me, games, el, token, profile }) {
       .sort((a, b) => a.endTime - b.endTime)
       .map((g) => ({ y: Number(mySide(g).rating), label: new Date(g.endTime * 1000).toLocaleDateString("es") }));
 
+    const fmtDate = (t) => new Date(t * 1000).toLocaleDateString("es", { day: "numeric", month: "short" });
+    const opp = (g) => (myColor(g) === "w" ? g.black : g.white);
+    const gameHref = (g, ply) =>
+      `#/${SITES[site].prefix}/${encodeURIComponent(profile.username)}/${g.id}${ply ? "/" + ply : ""}`;
+
+    // Como ganas y como pierdes
+    const reasons = { win: new Map(), loss: new Map(), draw: new Map() };
+    for (const g of list) {
+      const res = resultOf(g);
+      const code = res === "win" ? opp(g).result : mySide(g).result;
+      const label = reasonLabel(code);
+      reasons[res].set(label, (reasons[res].get(label) || 0) + 1);
+    }
+    const reasonBars = (kind) => {
+      const total = count[kind];
+      if (!total) return `<p class="muted small">${kind === "win" ? "Sin victorias" : "Sin derrotas"} en esta lista.</p>`;
+      return [...reasons[kind].entries()]
+        .sort((a, b) => b[1] - a[1])
+        .map(
+          ([label, n]) => `<div class="rbar"><span class="rbar-label">${label}</span>
+            <div class="pbar-track"><div class="${kind}" style="width:${pct(n, total)}%"></div></div>
+            <b>${pct(n, total)}%</b><span class="muted small rbar-n">${n}</span></div>`,
+        )
+        .join("");
+    };
+    let reasonNote = "";
+    if (count.loss >= 3) {
+      const [topLabel, topN] = [...reasons.loss.entries()].sort((a, b) => b[1] - a[1])[0];
+      const timeN = reasons.loss.get(REASONS.timeout) || 0;
+      const timeP = pct(timeN, count.loss);
+      if (topLabel === REASONS.timeout)
+        reasonNote = `El ${timeP}% de tus derrotas son por tiempo: es tu forma más común de perder.`;
+      else {
+        reasonNote = `Tu forma más común de perder es por ${topLabel.toLowerCase()} (${pct(topN, count.loss)}% de las derrotas).`;
+        if (timeP >= 20) reasonNote += ` Además, el ${timeP}% son por tiempo.`;
+      }
+      if (timeP >= 25)
+        reasonNote += ` Intenta jugar más rápido la apertura y no gastar mucho reloj en posiciones simples${
+          filter === "bullet" || filter === "blitz" ? "" : ", o prueba ritmos con incremento"
+        }.`;
+      const winTime = pct(reasons.win.get(REASONS.timeout) || 0, count.win);
+      if (count.win >= 3 && winTime >= 20) reasonNote += ` A tu favor: ganas por tiempo el ${winTime}% de tus victorias.`;
+    }
+    const drawText = [...reasons.draw.entries()].sort((a, b) => b[1] - a[1]).map(([l, n]) => `${l.toLowerCase()} (${n})`).join(", ");
+
+    // Rachas
+    const chrono = [...list].sort((a, b) => a.endTime - b.endTime);
+    const best = { win: { n: 0 }, loss: { n: 0 } };
+    let run = { res: null, n: 0, from: null };
+    for (const g of chrono) {
+      const res = resultOf(g);
+      if (res === run.res) run.n++;
+      else run = { res, n: 1, from: g };
+      if (res !== "draw" && run.n > best[res].n) best[res] = { n: run.n, from: run.from, to: g };
+    }
+    const cur = run;
+    const RUN_WORD = { win: ["victoria", "victorias"], loss: ["derrota", "derrotas"], draw: ["tablas", "tablas"] };
+    const runWord = (res, n) => `${n} ${RUN_WORD[res][n === 1 ? 0 : 1]}`;
+    const runDates = (b) => (b.n ? (b.n === 1 ? fmtDate(b.to.endTime) : `${fmtDate(b.from.endTime)} – ${fmtDate(b.to.endTime)}`) : "");
+    const strip = chrono
+      .slice(-30)
+      .map((g) => {
+        const res = resultOf(g);
+        return `<a class="rs ${res}" href="${gameHref(g)}" title="${esc(`${{ win: "Victoria", draw: "Tablas", loss: "Derrota" }[res]} vs ${opp(g).username} · ${fmtDate(g.endTime)}`)}"></a>`;
+      })
+      .join("");
+
+    // Duracion
+    const lens = LENGTHS.map((b) => ({ ...b, win: 0, draw: 0, loss: 0, n: 0 }));
+    const avg = { all: [0, 0], win: [0, 0], loss: [0, 0] };
+    for (const g of list) {
+      const m = pgnMoveCount(g.pgn);
+      if (!m) continue;
+      const res = resultOf(g);
+      const b = lens.find((x) => x.test(m));
+      b[res]++;
+      b.n++;
+      avg.all[0] += m;
+      avg.all[1]++;
+      if (res !== "draw") {
+        avg[res][0] += m;
+        avg[res][1]++;
+      }
+    }
+    const avgOf = (k) => (avg[k][1] ? Math.round(avg[k][0] / avg[k][1]) : "—");
+    const lenRows = lens
+      .map((b) => {
+        const score = pct(b.win + b.draw / 2, b.n);
+        return `<div class="len-row"><div><b>${b.label}</b><div class="muted small">${b.hint}</div></div>
+          <span class="muted small len-n">${b.n} ${b.n === 1 ? "partida" : "partidas"}</span>
+          ${b.n ? `<div class="wdl-bar"><span class="win" style="flex:${b.win}"></span><span class="draw" style="flex:${b.draw}"></span><span class="loss" style="flex:${b.loss}"></span></div>` : `<div class="wdl-bar empty"></div>`}
+          <b class="op-score ${b.n ? (score >= 55 ? "good" : score <= 45 ? "bad" : "") : ""}">${b.n ? score + "%" : "—"}</b></div>`;
+      })
+      .join("");
+    const lenBest = lens.filter((b) => b.n >= 3).sort((a, b) => pct(b.win + b.draw / 2, b.n) - pct(a.win + a.draw / 2, a.n));
+    const lenNote =
+      lenBest.length >= 2
+        ? `Rindes mejor en las partidas ${lenBest[0].label.toLowerCase()} y peor en las ${lenBest[lenBest.length - 1].label.toLowerCase()}.`
+        : "";
+
     // Aperturas
     const ops = new Map();
     for (const g of list) {
@@ -634,6 +767,30 @@ function createStats({ site, me, games, el, token, profile }) {
       .filter((r) => r.accuracy != null)
       .sort((a, b) => a.endTime - b.endTime)
       .map((r) => ({ y: r.accuracy, label: new Date(r.endTime * 1000).toLocaleDateString("es") }));
+    const brill = recs
+      .flatMap((r) => r.brilliants.map((b) => ({ ...b, g: list.find((g) => g.id === r.id) })))
+      .filter((b) => b.g)
+      .sort((a, b) => b.g.endTime - a.g.endTime);
+    const brillGames = new Set(brill.map((b) => b.g.id)).size;
+    const brillHtml = recs.length
+      ? `<div class="acc-summary">
+          <div><div class="acc-elo big brill-n">${icon("brilliant")} ${brill.length}</div><span class="muted small">Brillantes en ${recs.length} ${recs.length === 1 ? "partida analizada" : "partidas analizadas"}</span></div>
+          <div><div class="acc-elo big">${brillGames}</div><span class="muted small">Partidas con al menos una</span></div>
+          <div><div class="acc-elo big">${brill.length ? "1 cada " + Math.max(1, Math.round(recs.length / brill.length)) : "—"}</div><span class="muted small">Frecuencia (partidas)</span></div>
+        </div>
+        ${
+          brill.length
+            ? `<div class="brill-list">${brill
+                .slice(0, 12)
+                .map(
+                  (b) => `<a class="brill-item" href="${gameHref(b.g, b.ply)}">${icon("brilliant")}
+                    <b>${Math.ceil(b.ply / 2)}${b.ply % 2 ? "." : "..."} ${esc(b.san)}</b>
+                    <span class="muted">vs ${esc(opp(b.g).username)} · ${fmtDate(b.g.endTime)}</span>${ic("chevronRight", "ic-sm")}</a>`,
+                )
+                .join("")}</div>`
+            : `<p class="muted small">Todavía no aparece ninguna brillante. Son raras: un sacrificio de pieza que el motor confirma como la mejor jugada.</p>`
+        }`
+      : `<p class="muted small">Las jugadas brillantes las encuentra el motor. Analiza partidas en la sección de precisión para contarlas.</p>`;
     const phaseBars = Object.keys(PHASES)
       .filter((p) => agg.phaseAcc[p] != null)
       .map((p) => {
@@ -664,6 +821,35 @@ function createStats({ site, me, games, el, token, profile }) {
           ${chart(ratingPts, { fmt: (v) => Math.round(v), cls: "c-rating" })}
         </section>
         <section class="st-card wide">
+          <h4>Cómo ganas y cómo pierdes</h4>
+          ${reasonNote ? `<p class="st-note">${esc(reasonNote)}</p>` : ""}
+          <div class="reason-cols">
+            <div><div class="st-sub"><span class="rdot win"></span> Victorias · ${count.win}</div>${reasonBars("win")}</div>
+            <div><div class="st-sub"><span class="rdot loss"></span> Derrotas · ${count.loss}</div>${reasonBars("loss")}</div>
+          </div>
+          ${drawText ? `<p class="muted small">Tablas: ${esc(drawText)}.</p>` : ""}
+        </section>
+        <section class="st-card">
+          <h4>Rachas</h4>
+          <div class="streaks">
+            <div><span class="muted small">Racha actual</span><b class="${cur.res}">${runWord(cur.res, cur.n)}</b></div>
+            <div><span class="muted small">Mejor racha</span><b class="win">${best.win.n ? runWord("win", best.win.n) : "—"}</b><span class="muted small">${runDates(best.win)}</span></div>
+            <div><span class="muted small">Peor racha</span><b class="loss">${best.loss.n ? runWord("loss", best.loss.n) : "—"}</b><span class="muted small">${runDates(best.loss)}</span></div>
+          </div>
+          <div class="st-sub">Últimas ${Math.min(30, chrono.length)} partidas · la más reciente a la derecha</div>
+          <div class="res-strip">${strip}</div>
+        </section>
+        <section class="st-card">
+          <h4>Duración de tus partidas</h4>
+          <div class="len-avg">
+            <div><b>${avgOf("all")}</b><span class="muted small">jugadas de media</span></div>
+            <div><b class="win">${avgOf("win")}</b><span class="muted small">cuando ganas</span></div>
+            <div><b class="loss">${avgOf("loss")}</b><span class="muted small">cuando pierdes</span></div>
+          </div>
+          <div class="len-rows">${lenRows}</div>
+          ${lenNote ? `<p class="muted small">${lenNote}</p>` : ""}
+        </section>
+        <section class="st-card wide">
           <h4>Aperturas más jugadas</h4>
           ${opRows ? `<div class="op-table"><div class="op-row op-head muted small"><span></span><span>Apertura</span><span>Partidas</span><span>G/T/P</span><span>Puntos</span></div>${opRows}</div>` : `<p class="muted small">Sin datos de aperturas.</p>`}
         </section>
@@ -682,6 +868,10 @@ function createStats({ site, me, games, el, token, profile }) {
                 <ul class="tips">${agg.tips.map((t) => `<li>${esc(t)}</li>`).join("")}</ul>`
               : `<p class="muted small">Analiza algunas partidas para ver tu precisión a lo largo del tiempo, en qué fase fallas más y tus errores típicos.</p>`
           }
+        </section>
+        <section class="st-card wide">
+          <h4>Jugadas brillantes</h4>
+          ${brillHtml}
         </section>
       </div>`;
     el.querySelector("#batchGo")?.addEventListener("click", () => startBatch(pending.slice(0, BATCH_SIZE)));
@@ -737,7 +927,7 @@ function createStats({ site, me, games, el, token, profile }) {
 // ---------------------------------------------------------------------------
 // Entradas a la vista de analisis
 // ---------------------------------------------------------------------------
-async function showGameFromPlayer(user, id, site = "chesscom") {
+async function showGameFromPlayer(user, id, site = "chesscom", startPly = 0) {
   const token = routeToken;
   showLoading("Cargando partida…");
   try {
@@ -758,6 +948,7 @@ async function showGameFromPlayer(user, id, site = "chesscom") {
       myColor: isBlack ? "b" : "w",
       avatars,
       backHref: `#/${SITES[site].prefix}/${encodeURIComponent(data.profile.username)}`,
+      startPly,
     });
   } catch (e) {
     if (token === routeToken) showError(e.message);
@@ -804,11 +995,11 @@ function showPgn() {
 let engine = null;
 const getEngine = () => (engine ||= new Engine());
 
-function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, backHref = "#/" }) {
+function showAnalysis(game, { flipped = false, myColor = null, avatars = {}, backHref = "#/", startPly = 0 }) {
   const token = routeToken;
   const n = game.history.length;
   const st = {
-    ply: 0,
+    ply: Math.max(0, Math.min(startPly, n)),
     flipped,
     showBest: false,
     previewBest: false,

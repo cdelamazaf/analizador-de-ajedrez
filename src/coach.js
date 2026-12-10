@@ -162,15 +162,17 @@ export function gameRecord(game, results, evals, phases, color) {
   const ps = phaseStats(results, phases)[color];
   const low = { moves: 0, errors: 0 };
   const normal = { moves: 0, errors: 0 };
+  const brilliants = []; // plies (1 = primera jugada) de tus jugadas brillantes
   const lowLimit = game.initialClock ? Math.max(20, game.initialClock * 0.1) : null;
   results.forEach((r, i) => {
     if (!r || r.move.color !== color) return;
+    if (r.cls === "brilliant") brilliants.push({ ply: i + 1, san: r.move.san });
     const clock = game.clocks[i];
     const bucket = lowLimit && clock != null && clock < lowLimit ? low : normal;
     bucket.moves++;
     if (ERROR_CLASSES.includes(r.cls)) bucket.errors++;
   });
-  return { color, accuracy: sum.accuracy, counts: sum.counts, phases: ps, low, normal };
+  return { color, accuracy: sum.accuracy, counts: sum.counts, phases: ps, low, normal, brilliants };
 }
 
 /** Junta los registros de varias partidas y saca conclusiones ("errores tipicos"). */

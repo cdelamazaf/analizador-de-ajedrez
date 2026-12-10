@@ -14,7 +14,7 @@ Analiza tus partidas de **Chess.com** y **Lichess** jugada por jugada con **Stoc
 - **Motor en vivo** (botón ∞ o tecla L): análisis continuo de la posición con las 3 mejores líneas; al tocar una línea se juega su primera jugada.
 - **Reintentar tus errores**: practica las posiciones donde fallaste hasta encontrar la mejor jugada, con pista y solución.
 - **Resumen del entrenador**: una frase sobre cómo jugaste cada fase, el momento clave de la partida y la precisión por fase (apertura, medio juego y final).
-- **Estadísticas** en la página del jugador: resultados por color, rating en el tiempo, aperturas más jugadas y, analizando varias partidas de una vez, precisión en el tiempo, precisión por fase y errores típicos (por ejemplo, si fallas más con poco tiempo en el reloj).
+- **Estadísticas** en la página del jugador: resultados por color, cómo ganas y cómo pierdes (mate, abandono, tiempo, desconexión), rachas, duración de las partidas, rating en el tiempo, aperturas más jugadas y, analizando varias partidas de una vez, precisión en el tiempo, precisión por fase, errores típicos y tus jugadas brillantes con enlace a cada una.
 - **Sonidos** al mover, capturar y dar jaque (se apagan con 🔊 o la tecla S).
 - **Rating estimado** de cada jugador en la partida, según su precisión (aproximado).
 - **Compartir** una imagen de cualquier jugada con su clasificación (WhatsApp, Instagram o descarga).
